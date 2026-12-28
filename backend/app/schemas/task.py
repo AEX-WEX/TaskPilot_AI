@@ -1,0 +1,283 @@
+from __future__ import annotations
+
+import re
+import uuid
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+class CategoryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    slug: str
+    description: str = ""
+    color: str
+    keywords: list[str] = Field(default_factory=list)
+    is_system: bool = False
+    base_weight: int = 4
+    sort_order: int = 0
+
+
+class CategoryWithStatsOut(CategoryOut):
+    active_count: int = 0
+    completed_count: int = 0
+    overdue_count: int = 0
+    total_count: int = 0
+    completion_rate: float = 0.0
+
+
+class CategoryCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    description: str = Field(default="", max_length=400)
+    color: str = "#7A756B"
+    keywords: list[str] = Field(default_factory=list, max_length=40)
+    base_weight: int = Field(default=6, ge=1, le=12)
+
+    @field_validator("color")
+    @classmethod
+    def check_color(cls, v: str) -> str:
+        if not HEX_COLOR.match(v):
+            raise ValueError("Color must be a hex value like #D9482B")
+        return v
+
+    @field_validator("keywords")
+    @classmethod
+    def clean_keywords(cls, v: list[str]) -> list[str]:
+        seen: list[str] = []
+        for k in v:
+            k = k.strip().lower()[:60]
+            if k and k not in seen:
+                seen.append(k)
+        return seen[:40]
+
+
+class CategoryUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=60)
+    description: str | None = Field(default=None, max_length=400)
+    color: str | None = None
+    keywords: list[str] | None = None
+    base_weight: int | None = Field(default=None, ge=1, le=12)
+
+    @field_validator("color")
+    @classmethod
+    def check_color(cls, v: str | None) -> str | None:
+        if v is not None and not HEX_COLOR.match(v):
+            raise ValueError("Color must be a hex value like #D9482B")
+        return v
+
+    @field_validator("keywords")
+    @classmethod
+    def clean_keywords(cls, v: list[str] | None) -> list[str] | None:
+        if v is None:
+            return v
+        out: list[str] = []
+        for k in v:
+            k = k.strip().lower()[:60]
+            if k and k not in out:
+                out.append(k)
+        return out[:40]
+
+
+class TagOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+
+
+class AttachmentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    filename: str
+    content_type: str
+    size_bytes: int
+    kind: str
+    created_at: datetime
+    task_id: uuid.UUID | None = None
+    job_application_id: uuid.UUID | None = None
+
+
+class SubtaskOut(BaseModel):
+    id: uuid.UUID
+    title: str
+    status: str
+    priority: int
+    due_at: datetime | None = None
+    position: int = 0
+    created_at: datetime
+    completed_at: datetime | None = None
+
+
+class DependencyRef(BaseModel):
+    id: uuid.UUID
+    title: str
+    status: str
+    due_at: datetime | None = None
+    priority: int | None = None
+
+
+class ActivityOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    task_id: uuid.UUID | None = None
+    action: str
+    detail: str | None = None
+    meta: dict[str, Any] | None = None
+    created_at: datetime
+
+
+class RecurrenceIn(BaseModel):
+    freq: Literal["daily", "weekdays", "weekly", "monthly", "yearly"]
+    interval: int = Field(default=1, ge=1, le=365)
+    days: list[int] = Field(default_factory=list)
+    until: datetime | None = None
+
+    @field_validator("days")
+    @classmethod
+    def check_days(cls, v: list[int]) -> list[int]:
+        out = sorted({int(d) for d in v if 0 <= int(d) <= 6})
+        return out
+
+
+class TaskCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    description: str | None = Field(default=None, max_length=5000)
+    notes: str | None = Field(default=None, max_length=50000)
+    category_id: uuid.UUID | None = None
+    priority: int | None = Field(default=None, ge=0, le=3)
+    due_at: datetime | None = None
+    estimate_minutes: int | None = Field(default=None, ge=1, le=100000)
+    tags: list[str] = Field(default_factory=list)
+    parent_id: uuid.UUID | None = None
+    depends_on: list[uuid.UUID] = Field(default_factory=list)
+    recurrence: RecurrenceIn | None = None
+    job_application_id: uuid.UUID | None = None
+
+    @field_validator("title")
+    @classmethod
+    def clean_title(cls, v: str) -> str:
+        v = " ".join(v.split())
+        if not v:
+            raise ValueError("Title is required")
+        return v
+
+    @field_validator("tags")
+    @classmethod
+    def clean_tags(cls, v: list[str]) -> list[str]:
+        out: list[str] = []
+        for t in v:
+            t = " ".join(t.strip().split())[:32]
+            if t and t.lower() not in [x.lower() for x in out]:
+                out.append(t)
+        return out[:20]
+
+
+class TaskUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    description: str | None = Field(default=None, max_length=5000)
+    notes: str | None = Field(default=None, max_length=50000)
+    category_id: uuid.UUID | None = None
+    priority: int | None = Field(default=None, ge=0, le=3)
+    due_at: datetime | None = None
+    estimate_minutes: int | None = Field(default=None, ge=1, le=100000)
+    tags: list[str] | None = None
+    recurrence: RecurrenceIn | None = None
+    depends_on: list[uuid.UUID] | None = None
+
+    @field_validator("title")
+    @classmethod
+    def clean_title(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        v = " ".join(v.split())
+        if not v:
+            raise ValueError("Title cannot be empty")
+        return v
+
+    @field_validator("tags")
+    @classmethod
+    def clean_tags(cls, v: list[str] | None) -> list[str] | None:
+        if v is None:
+            return v
+        out: list[str] = []
+        for t in v:
+            t = " ".join(t.strip().split())[:32]
+            if t and t.lower() not in [x.lower() for x in out]:
+                out.append(t)
+        return out[:20]
+
+
+class TaskOut(BaseModel):
+    id: uuid.UUID
+    title: str
+    description: str | None = None
+    notes: str | None = None
+    status: str
+    priority: int
+    priority_code: str
+    priority_label: str
+    priority_source: str
+    priority_override: bool
+    priority_score: int | None = None
+    priority_explanation: str | None = None
+    priority_factors: list[dict[str, Any]] | None = None
+    ai_suggested_priority: int | None = None
+    ai_priority_reason: str | None = None
+    suggested_due_at: datetime | None = None
+    suggested_due_reason: str | None = None
+    due_at: datetime | None = None
+    estimate_minutes: int | None = None
+    recurrence: dict[str, Any] | None = None
+    category: CategoryOut | None = None
+    category_source: str = "default"
+    category_override: bool = False
+    tags: list[TagOut] = Field(default_factory=list)
+    parent_id: uuid.UUID | None = None
+    position: int = 0
+    job_application_id: uuid.UUID | None = None
+    job_application: dict[str, Any] | None = None
+    recurrence_parent_id: uuid.UUID | None = None
+    source: str = "manual"
+    ai_meta: dict[str, Any] | None = None
+    completed_at: datetime | None = None
+    archived_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+    is_overdue: bool = False
+    depends_on: list[DependencyRef] = Field(default_factory=list)
+    blocks: list[DependencyRef] = Field(default_factory=list)
+    blocked: bool = False
+    subtasks: list[SubtaskOut] = Field(default_factory=list)
+    subtask_counts: dict[str, int] = Field(default_factory=lambda: {"done": 0, "total": 0})
+    attachments: list[AttachmentOut] = Field(default_factory=list)
+    activity: list[ActivityOut] | None = None
+
+
+class TaskListOut(BaseModel):
+    items: list[TaskOut]
+    total: int
+
+
+class TaskBulkIn(BaseModel):
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=500)
+    action: Literal["complete", "restore", "archive", "unarchive", "delete", "priority", "category", "due", "today", "tomorrow"]
+
+    @model_validator(mode="after")
+    def check(self):
+        return self
+
+
+class TaskReorderIn(BaseModel):
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=1000)
+
+
+class TaskSuggestionUpdateIn(BaseModel):
+    pass

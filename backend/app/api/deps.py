@@ -1,0 +1,46 @@
+"""Shared FastAPI dependencies: DB session and authenticated user."""
+from __future__ import annotations
+
+from fastapi import Depends, Request
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.db import get_db
+from app.core.errors import UnauthorizedError
+from app.core.security import COOKIE_NAME, decode_access_token
+from app.models.user import User
+
+DbSession = AsyncSession
+
+
+def _extract_token(request: Request) -> str | None:
+    token = request.cookies.get(COOKIE_NAME)
+    if token:
+        return token
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip() or None
+    return None
+
+
+async def get_current_user(request: Request, db: AsyncSession = Depends(get_db)) -> User:
+    token = _extract_token(request)
+    if not token:
+        raise UnauthorizedError("Sign in to continue.")
+    user_id = decode_access_token(token)
+    if user_id is None:
+        raise UnauthorizedError("Your session is invalid or has expired. Please sign in again.", code="invalid_token")
+    user = await db.get(User, user_id)
+    if user is None:
+        raise UnauthorizedError("Your session is no longer valid. Please sign in again.", code="invalid_token")
+    request.state.user_id = str(user.id)
+    return user
+
+
+async def get_optional_user(request: Request, db: AsyncSession = Depends(get_db)) -> User | None:
+    token = _extract_token(request)
+    if not token:
+        return None
+    uid = decode_access_token(token)
+    if uid is None:
+        return None
+    return await db.get(User, uid)

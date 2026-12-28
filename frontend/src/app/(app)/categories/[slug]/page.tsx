@@ -1,0 +1,59 @@
+"use client";
+
+import * as React from "react";
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import { FolderKanban } from "lucide-react";
+import { useCategories } from "@/lib/hooks";
+import { EmptyState, Skeleton } from "@/components/ui";
+import { TaskWorkspace } from "@/components/task-workspace";
+
+export default function CategoryPage() {
+  const params = useParams<{ slug: string }>();
+  const slug = params?.slug ?? "";
+  const categories = useCategories();
+  const category = (categories.data ?? []).find((c) => c.slug === slug);
+
+  if (categories.isLoading) {
+    return (
+      <div className="space-y-4">
+        <Skeleton className="h-3 w-24" />
+        <Skeleton className="h-10 w-72" />
+        <Skeleton className="h-4 w-96 max-w-full" />
+        <Skeleton className="h-11 rounded-2xl" />
+        <Skeleton className="h-64 rounded-2xl" />
+      </div>
+    );
+  }
+
+  if (!category) {
+    return (
+      <EmptyState
+        icon={<FolderKanban className="h-5 w-5" />}
+        title="Category not found"
+        description="It may have been renamed or deleted. Browse all categories to find where your tasks live."
+        action={
+          <Link href="/categories" className="text-[13px] font-medium text-orange hover:underline">
+            Back to categories
+          </Link>
+        }
+      />
+    );
+  }
+
+  return (
+    <TaskWorkspace
+      viewKey={`category-${category.slug}`}
+      apiView="all"
+      eyebrow={`Category · ${category.is_system ? "built in" : "custom"}`}
+      title={
+        <span className="inline-flex items-center gap-3">
+          <span className="h-4 w-4 shrink-0 rounded-full" style={{ backgroundColor: category.color }} />
+          {category.name}
+        </span>
+      }
+      description={category.description || `Open tasks classified under ${category.name}.`}
+      categorySlug={category.slug}
+    />
+  );
+}

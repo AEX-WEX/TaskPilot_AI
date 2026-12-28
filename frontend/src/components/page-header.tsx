@@ -1,0 +1,49 @@
+"use client";
+
+import * as React from "react";
+import { cn } from "@/lib/utils";
+
+export function PageHeader({
+  eyebrow,
+  title,
+  description,
+  actions,
+  children,
+  className,
+}: {
+  eyebrow?: string;
+  title: React.ReactNode;
+  description?: React.ReactNode;
+  actions?: React.ReactNode;
+  children?: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <header className={cn("mb-6", className)}>
+      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+        <div className="min-w-0 max-w-2xl">
+          {eyebrow ? <div className="eyebrow mb-1.5">{eyebrow}</div> : null}
+          <h1 className="font-display text-[clamp(28px,3.2vw,38px)] font-medium leading-[1.08] tracking-[-0.02em] text-ink">{title}</h1>
+          {description ? <p className="mt-2 text-[14.5px] leading-relaxed text-ink-2">{description}</p> : null}
+        </div>
+        {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
+      </div>
+      {children}
+    </header>
+  );
+}
+
+export function PageSkeleton() {
+  return (
+    <div className="animate-pulse space-y-4" aria-hidden>
+      <div className="h-3 w-20 rounded bg-surface-2" />
+      <div className="h-9 w-72 rounded-lg bg-surface-2" />
+      <div className="h-4 w-96 max-w-full rounded bg-surface-2" />
+      <div className="mt-8 grid gap-4 lg:grid-cols-2">
+        <div className="h-36 rounded-2xl bg-surface-2" />
+        <div className="h-36 rounded-2xl bg-surface-2" />
+      </div>
+      <div className="h-64 rounded-2xl bg-surface-2" />
+    </div>
+  );
+}

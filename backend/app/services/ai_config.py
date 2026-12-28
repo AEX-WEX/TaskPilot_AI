@@ -1,0 +1,342 @@
+"""AI configuration service: provider settings, health, discovery, testing and usage."""
+from __future__ import annotations
+
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.crypto import decrypt_secret, encrypt_secret, mask_secret
+from app.core.errors import BadRequestError, NotFoundError
+from app.core.timeutil import utcnow
+from app.llm_providers.base import ProviderError, RuntimeConfig
+from app.llm_providers.providers import ChatModelProvider, model_available
+from app.llm_providers.registry import PROVIDER_INFO
+from app.llm_providers.router import router
+from app.models.ai import AIUsageLog
+from app.models.user import AISetting, ProviderConfig, User
+from app.schemas.ai import AISettingsUpdate, ProviderTestIn, ProviderUpdate
+from app.services.auth import get_ai_settings
+
+CLOUD_NEEDS_KEY = {"openai", "gemini", "anthropic", "groq", "openrouter"}
+
+
+def _validate_provider(provider: str) -> str:
+    if provider not in PROVIDER_INFO:
+        raise NotFoundError(f"Unknown provider '{provider}'.")
+    return provider
+
+
+def _runtime_for_test(provider: str, base_cfg: RuntimeConfig, overrides: ProviderTestIn | None) -> RuntimeConfig:
+    cfg = RuntimeConfig(**base_cfg.__dict__)
+    if overrides:
+        if overrides.api_key:
+            cfg.api_key = overrides.api_key
+        if overrides.base_url:
+            cfg.base_url = overrides.base_url
+        if overrides.model:
+            cfg.model = overrides.model
+    return cfg
+
+
+async def ai_settings_out(db: AsyncSession, user: User) -> dict:
+    ai = await get_ai_settings(db, user.id)
+    return {
+        "mode": ai.mode,
+        "local_model": ai.local_model,
+        "temperature": ai.temperature,
+        "timeout_seconds": ai.timeout_seconds,
+        "max_tokens": ai.max_tokens,
+        "fallback_enabled": ai.fallback_enabled,
+        "cloud_consent": ai.cloud_consent,
+        "provider_order": list(ai.provider_order or []),
+        "embedding_enabled": ai.embedding_enabled,
+    }
+
+
+async def update_ai_settings(db: AsyncSession, user: User, data: AISettingsUpdate) -> dict:
+    ai = await get_ai_settings(db, user.id)
+    fields = data.model_fields_set
+    if "mode" in fields and data.mode:
+        ai.mode = data.mode
+    if "local_model" in fields and data.local_model is not None:
+        model = data.local_model.strip()
+        if not model:
+            raise BadRequestError("A local model name is required.")
+        ai.local_model = model
+        row = await _get_row(db, user.id, "ollama")
+        if row is None:
+            row = ProviderConfig(user_id=user.id, provider="ollama", enabled=True, model=model)
+            db.add(row)
+        else:
+            row.model = model
+    if "temperature" in fields and data.temperature is not None:
+        ai.temperature = float(data.temperature)
+    if "timeout_seconds" in fields and data.timeout_seconds is not None:
+        ai.timeout_seconds = int(data.timeout_seconds)
+    if "max_tokens" in fields and data.max_tokens is not None:
+        ai.max_tokens = int(data.max_tokens)
+    if "fallback_enabled" in fields and data.fallback_enabled is not None:
+        ai.fallback_enabled = bool(data.fallback_enabled)
+    if "cloud_consent" in fields and data.cloud_consent is not None:
+        ai.cloud_consent = bool(data.cloud_consent)
+        if not ai.cloud_consent and ai.mode != "local_only":
+            # Removing consent means local-only behaviour until the user opts back in.
+            pass
+    if "provider_order" in fields and data.provider_order is not None:
+        # Cloud providers only (Ollama is always the local fallback), de-duplicated, order preserved.
+        seen: list[str] = []
+        for p in data.provider_order:
+            if p in PROVIDER_INFO and p != "ollama" and p not in seen:
+                seen.append(p)
+        ai.provider_order = seen
+    if "embedding_enabled" in fields and data.embedding_enabled is not None:
+        ai.embedding_enabled = bool(data.embedding_enabled)
+    await db.commit()
+    router.invalidate_health(user.id)
+    return await ai_settings_out(db, user)
+
+
+async def _get_row(db: AsyncSession, user_id: uuid.UUID, provider: str) -> ProviderConfig | None:
+    return (
+        await db.execute(select(ProviderConfig).where(ProviderConfig.user_id == user_id, ProviderConfig.provider == provider))
+    ).scalar_one_or_none()
+
+
+def _configured(provider: str, cfg: RuntimeConfig, row: ProviderConfig | None) -> bool:
+    if provider == "ollama":
+        return bool(row is not None or cfg.enabled)
+    if not cfg.enabled:
+        return False
+    if provider == "custom":
+        return bool(cfg.base_url)
+    return bool(cfg.api_key)
+
+
+async def check_health(provider: str, cfg: RuntimeConfig, *, use_cache: bool = True, user_id: uuid.UUID | None = None, cache_ttl: float = 20.0) -> dict[str, Any]:
+    cache_key = f"{user_id}:{provider}" if user_id else None
+    if use_cache and cache_key:
+        cached = router.cached_health(cache_key, ttl=cache_ttl)
+        if cached is not None:
+            return cached
+    health = await ChatModelProvider(cfg).health()
+    result = {
+        "ok": health.ok,
+        "status": health.status,
+        "detail": health.detail,
+        "latency_ms": health.latency_ms,
+        "checked_at": utcnow().isoformat(),
+        "model_count": len(health.models),
+    }
+    if cache_key:
+        router.set_cached_health(cache_key, result)
+    return result
+
+
+async def provider_overview(db: AsyncSession, user: User, *, refresh: bool = False) -> list[dict]:
+    ai, rows, configs = await router.load_configs(db, user.id)
+    chain = await router.resolve_chain(db, user.id)
+    chain_names = {c.provider for c in chain}
+    out: list[dict] = []
+    for name, info in PROVIDER_INFO.items():
+        row = rows.get(name)
+        cfg = configs[name]
+        configured = _configured(name, cfg, row)
+        if name == "ollama" or configured:
+            health = await check_health(name, cfg, use_cache=not refresh, user_id=user.id)
+        else:
+            health = {
+                "ok": False, "status": "unconfigured",
+                "detail": (
+                    "Add a base URL and model to use this endpoint." if name == "custom"
+                    else "Add an API key to enable this provider."
+                ),
+                "latency_ms": None, "checked_at": utcnow().isoformat(),
+            }
+        out.append(
+            {
+                "provider": name,
+                "label": info["label"],
+                "is_local": bool(info["is_local"]),
+                "enabled": cfg.enabled,
+                "configured": configured,
+                "model": cfg.model or None,
+                "base_url": cfg.base_url or None,
+                "has_api_key": bool(cfg.api_key),
+                "api_key_masked": mask_secret(cfg.api_key) if cfg.api_key else None,
+                "temperature": row.temperature if row else None,
+                "timeout_seconds": row.timeout_seconds if row else None,
+                "max_tokens": row.max_tokens if row else None,
+                "requires_api_key": name in CLOUD_NEEDS_KEY,
+                "default_base_url": info["default_base_url"] or None,
+                "suggested_model": info["suggested_model"] or None,
+                "health": health,
+                "circuit": router.breakers.snapshot(f"{user.id}:{name}"),
+                "in_active_chain": name in chain_names,
+                "help": info["help"],
+            }
+        )
+    return out
+
+
+async def upsert_provider(db: AsyncSession, user: User, provider: str, data: ProviderUpdate) -> dict:
+    _validate_provider(provider)
+    row = await _get_row(db, user.id, provider)
+    if row is None:
+        row = ProviderConfig(user_id=user.id, provider=provider, enabled=provider == "ollama")
+        db.add(row)
+    fields = data.model_fields_set
+    if "enabled" in fields and data.enabled is not None:
+        row.enabled = data.enabled
+    if "model" in fields:
+        row.model = (data.model or "").strip() or None
+    if "base_url" in fields:
+        base = (data.base_url or "").strip().rstrip("/")
+        if base and not (base.startswith("http://") or base.startswith("https://")):
+            raise BadRequestError("Base URL must start with http:// or https://")
+        row.base_url = base or None
+    if data.clear_api_key:
+        row.api_key_encrypted = None
+    elif data.api_key is not None and data.api_key.strip():
+        row.api_key_encrypted = encrypt_secret(data.api_key.strip())
+    if "temperature" in fields:
+        row.temperature = data.temperature
+    if "timeout_seconds" in fields:
+        row.timeout_seconds = data.timeout_seconds
+    if "max_tokens" in fields:
+        row.max_tokens = data.max_tokens
+    if provider == "ollama" and "model" in fields and row.model:
+        ai = await get_ai_settings(db, user.id)
+        ai.local_model = row.model
+    await db.commit()
+    router.invalidate_health(user.id)
+    router.breakers.reset(f"{user.id}:{provider}")
+    overview = await provider_overview(db, user, refresh=True)
+    return next(p for p in overview if p["provider"] == provider)
+
+
+async def reset_provider(db: AsyncSession, user: User, provider: str) -> dict:
+    _validate_provider(provider)
+    row = await _get_row(db, user.id, provider)
+    if row is not None:
+        await db.delete(row)
+        await db.commit()
+    router.invalidate_health(user.id)
+    router.breakers.reset(f"{user.id}:{provider}")
+    overview = await provider_overview(db, user, refresh=True)
+    return next(p for p in overview if p["provider"] == provider)
+
+
+async def test_provider(db: AsyncSession, user: User, provider: str, overrides: ProviderTestIn | None = None) -> dict:
+    _validate_provider(provider)
+    _, _, configs = await router.load_configs(db, user.id)
+    cfg = _runtime_for_test(provider, configs[provider], overrides)
+    started = time.perf_counter()
+    deep_ok = None
+    deep_detail = ""
+    if provider == "ollama" or (provider == "custom" and cfg.base_url) or cfg.api_key:
+        health = await ChatModelProvider(cfg).health()
+        ok, status, detail, models = health.ok, health.status, health.detail, health.models
+        if overrides and overrides.deep and ok:
+            try:
+                res = await ChatModelProvider(cfg).complete(
+                    [{"role": "user", "content": "Reply with the single word OK."}], temperature=0, max_tokens=8, timeout=min(25.0, float(cfg.timeout_seconds))
+                )
+                deep_ok = True
+                deep_detail = f"Model replied in {res.latency_ms} ms."
+            except ProviderError as exc:
+                deep_ok = False
+                deep_detail = f"Model call failed ({exc.kind}): {exc.message}"
+                ok, status = False, "unavailable" if exc.kind != "auth" else "auth_error"
+                detail = deep_detail
+    else:
+        health = await ChatModelProvider(cfg).health()
+        ok, status, detail, models = health.ok, health.status, health.detail, health.models
+    latency = int((time.perf_counter() - started) * 1000)
+    result = {
+        "provider": provider,
+        "ok": bool(ok),
+        "status": status,
+        "detail": detail,
+        "latency_ms": latency,
+        "models": models[:200],
+        "checked_at": utcnow().isoformat(),
+        "deep_ok": deep_ok,
+        "deep_detail": deep_detail or None,
+    }
+    # Cache as the provider's current health only when testing the saved configuration.
+    if not overrides or not (overrides.api_key or overrides.base_url or overrides.model):
+        router.set_cached_health(f"{user.id}:{provider}", {
+            "ok": bool(ok), "status": status, "detail": detail, "latency_ms": latency,
+            "checked_at": result["checked_at"], "model_count": len(models),
+        })
+    return result
+
+
+async def list_models(db: AsyncSession, user: User, provider: str, *, base_url: str | None = None, api_key: str | None = None) -> list[str]:
+    _validate_provider(provider)
+    _, _, configs = await router.load_configs(db, user.id)
+    cfg = RuntimeConfig(**configs[provider].__dict__)
+    if base_url:
+        cfg.base_url = base_url
+    if api_key:
+        cfg.api_key = api_key
+    health = await ChatModelProvider(cfg).health()
+    return health.models
+
+
+async def usage_summary(db: AsyncSession, user: User, *, days: int = 30, limit: int = 12) -> dict:
+    since = utcnow() - timedelta(days=max(1, min(days, 365)))
+    rows = (
+        await db.execute(select(AIUsageLog).where(AIUsageLog.user_id == user.id, AIUsageLog.created_at >= since))
+    ).scalars().all()
+    total = len(rows)
+    ok = sum(1 for r in rows if r.success)
+    fallback = sum(1 for r in rows if r.fallback_used and r.success)
+    tokens = sum(r.total_tokens or 0 for r in rows)
+    latencies = [r.latency_ms for r in rows if r.success and r.latency_ms]
+    by_provider: dict[str, dict] = {}
+    by_task: dict[str, dict] = {}
+    for r in rows:
+        p = by_provider.setdefault(r.provider, {"provider": r.provider, "calls": 0, "success": 0, "tokens": 0, "avg_latency_ms": 0.0, "_lat": []})
+        p["calls"] += 1
+        p["success"] += 1 if r.success else 0
+        p["tokens"] += r.total_tokens or 0
+        if r.success and r.latency_ms:
+            p["_lat"].append(r.latency_ms)
+        t = by_task.setdefault(r.task_type, {"task_type": r.task_type, "calls": 0, "success": 0, "tokens": 0})
+        t["calls"] += 1
+        t["success"] += 1 if r.success else 0
+        t["tokens"] += r.total_tokens or 0
+    for p in by_provider.values():
+        lat = p.pop("_lat")
+        p["avg_latency_ms"] = round(sum(lat) / len(lat), 1) if lat else 0.0
+    recent_rows = (
+        await db.execute(
+            select(AIUsageLog).where(AIUsageLog.user_id == user.id).order_by(AIUsageLog.created_at.desc()).limit(limit)
+        )
+    ).scalars().all()
+    recent = [
+        {
+            "id": str(r.id), "provider": r.provider, "model": r.model, "task_type": r.task_type,
+            "success": r.success, "fallback_used": r.fallback_used, "total_tokens": r.total_tokens,
+            "latency_ms": r.latency_ms, "error": r.error, "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in recent_rows
+    ]
+    _, _, configs = await router.load_configs(db, user.id)
+    return {
+        "total_calls": total,
+        "successful_calls": ok,
+        "failed_calls": total - ok,
+        "fallback_calls": fallback,
+        "total_tokens": tokens,
+        "avg_latency_ms": round(sum(latencies) / len(latencies), 1) if latencies else 0.0,
+        "by_provider": sorted(by_provider.values(), key=lambda x: -x["calls"]),
+        "by_task": sorted(by_task.values(), key=lambda x: -x["calls"]),
+        "recent": recent,
+        "circuit_states": {name: router.breakers.snapshot(f"{user.id}:{name}") for name in configs},
+    }
