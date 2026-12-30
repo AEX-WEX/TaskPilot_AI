@@ -295,8 +295,11 @@ async def test_resume_upload_draft_editing_and_discard(client, user):
     task_after = (await client.get(f"{API}/tasks/{task['id']}")).json()
     assert task_after["status"] == "active"
 
-    # Deleting the job keeps drafts (history) but detaches them.
+    # Drafts keep their link while the job is in the trash, and are detached once it is gone for good.
     assert (await client.delete(f"{API}/jobs/{jid}")).status_code == 204
+    kept = (await client.get(f"{API}/emails/{tdraft['id']}")).json()
+    assert kept["job_application_id"] == jid
+    assert (await client.delete(f"{API}/trash")).json() == {"deleted": 1}
     orphan = (await client.get(f"{API}/emails/{tdraft['id']}")).json()
     assert orphan["job_application_id"] is None
 

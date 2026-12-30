@@ -17,7 +17,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.models.base import Base, JSONType, TimestampMixin, UUIDPk, Vector384, utcnow
+from app.models.base import Base, JSONType, TimestampMixin, TrashMixin, UUIDPk, Vector384, utcnow
 
 task_tags = Table(
     "task_tags",
@@ -52,7 +52,7 @@ class Tag(Base, UUIDPk):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
-class Task(Base, UUIDPk, TimestampMixin):
+class Task(Base, UUIDPk, TimestampMixin, TrashMixin):
     __tablename__ = "tasks"
 
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)

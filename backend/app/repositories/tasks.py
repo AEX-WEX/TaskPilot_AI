@@ -75,7 +75,7 @@ def _escape_like(value: str) -> str:
 
 async def query_tasks(db: AsyncSession, user_id: uuid.UUID, f: TaskFilters, now: datetime) -> tuple[list[Task], int]:
     start, end = day_bounds_utc(f.tz, now)
-    base = select(Task).where(Task.user_id == user_id, Task.parent_id.is_(None))
+    base = select(Task).where(Task.user_id == user_id, Task.parent_id.is_(None), Task.deleted_at.is_(None))
     base = _apply_view(base, f.view, now, start, end)
 
     if f.status:

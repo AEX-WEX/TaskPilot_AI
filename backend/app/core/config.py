@@ -39,6 +39,7 @@ class Settings(BaseSettings):
 
     upload_dir: str = "./data/uploads"
     max_upload_mb: int = 15
+    trash_retention_days: int = 30
     embeddings_backend: str = "auto"  # auto | fastembed | hash | off
 
     log_level: str = "INFO"

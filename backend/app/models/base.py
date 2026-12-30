@@ -32,6 +32,12 @@ class TimestampMixin:
     )
 
 
+class TrashMixin:
+    """Soft delete. Rows with ``deleted_at`` set are hidden from ORM queries (see app.core.db)."""
+
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+
+
 class Vector384(TypeDecorator):
     """pgvector column on PostgreSQL, JSON list fallback on SQLite (used by unit tests)."""
 

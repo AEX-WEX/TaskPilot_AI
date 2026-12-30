@@ -7,7 +7,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
-from app.core.db import get_db
+from app.core.db import INCLUDE_TRASHED, get_db
 from app.core.errors import BadRequestError, ConflictError, NotFoundError
 from app.core.timeutil import ensure_utc, utcnow
 from app.models.task import Category, Tag, Task, task_tags
@@ -101,7 +101,7 @@ async def delete_category(category_id: uuid.UUID, user: User = Depends(get_curre
     if not others:
         raise BadRequestError("You need at least one category.")
     fallback = next((c for c in others if c.slug == "other"), others[0])
-    tasks = list((await db.execute(select(Task).where(Task.user_id == user.id, Task.category_id == cat.id))).unique().scalars().all())
+    tasks = list((await db.execute(select(Task).where(Task.user_id == user.id, Task.category_id == cat.id).execution_options(**INCLUDE_TRASHED))).unique().scalars().all())
     for t in tasks:
         t.category_id = fallback.id
         t.category = fallback

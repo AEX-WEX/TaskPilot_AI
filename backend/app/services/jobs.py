@@ -21,7 +21,7 @@ from app.models.task import Attachment, Task
 from app.models.user import User
 from app.schemas.job import JobApplicationCreate, JobApplicationUpdate
 from app.services import attachments as attachment_service
-from app.services import reminders
+from app.services import reminders, trash
 
 log = get_logger("services.jobs")
 
@@ -230,15 +230,20 @@ async def add_note_event(db: AsyncSession, user: User, job: JobApplication, note
 
 
 async def delete_job(db: AsyncSession, user: User, job: JobApplication) -> None:
-    # Attachments/Drafts keep going via ON DELETE SET NULL; but remove resume files on disk.
-    atts = list((await db.execute(select(Attachment).where(Attachment.job_application_id == job.id))).scalars().all())
-    rel_paths = [a.stored_path for a in atts]
-    await reminders.remove_job_reminders(db, job.id)
-    await db.delete(job)
-    await db.commit()
-    from app.services.tasks import _remove_files
+    await trash.trash_jobs(db, [job])
 
-    _remove_files(rel_paths)
+
+async def bulk_action(db: AsyncSession, user: User, ids: list[uuid.UUID], action: str, stage: str | None = None) -> int:
+    jobs = list(
+        (await db.execute(select(JobApplication).where(JobApplication.user_id == user.id, JobApplication.id.in_(ids)))).unique().scalars().all()
+    )
+    if action == "delete":
+        return await trash.trash_jobs(db, jobs)
+    if stage not in JOB_STAGES:
+        raise BadRequestError("Choose a valid stage.")
+    for job in jobs:
+        await change_stage(db, user, job, stage)
+    return len(jobs)
 
 
 async def attach_resume(db: AsyncSession, user: User, job: JobApplication, file) -> Attachment:

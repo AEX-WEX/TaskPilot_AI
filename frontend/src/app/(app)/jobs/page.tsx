@@ -30,6 +30,8 @@ import {
 } from "lucide-react";
 import { api, attachmentUrl, errorMessage } from "@/lib/api";
 import { useDrafts, useGmailStatus, useJob, useJobs, useRefreshTasks } from "@/lib/hooks";
+import { useTrashedToast } from "@/lib/trash";
+import { useSelection } from "@/lib/use-selection";
 import type { Attachment, EmailDraft, JDExtract, JobApplication } from "@/lib/types";
 import {
   cn,
@@ -50,6 +52,7 @@ import {
 } from "@/lib/constants";
 import { Badge, Button, EmptyState, ErrorState, Field, Input, Label, Select, Skeleton, Textarea } from "@/components/ui";
 import { ConfirmDialog, Modal, Sheet } from "@/components/ui/overlays";
+import { BULK_SELECT_CLASS, BulkBar, BulkButton, SelectAllBar, SelectBox } from "@/components/selection";
 
 function StageBadge({ stage }: { stage: string }) {
   const tone = (JOB_STAGE_TONE[stage] ?? "slate") as JobStageMeta["tone"];
@@ -587,12 +590,14 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
     }
   }
 
+  const trashed = useTrashedToast();
+
   async function deleteJob() {
     if (!job) return;
     setDeleting(true);
     try {
       await api.del(`/jobs/${job.id}`);
-      toast.success(`${job.company} removed from your pipeline.`);
+      trashed(`${job.company} moved to Trash.`, { job_ids: [job.id] });
       setConfirmDelete(false);
       await Promise.all([
         qc.invalidateQueries({ queryKey: ["jobs"] }),
@@ -805,9 +810,9 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
       <ConfirmDialog
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
-        title="Delete this application?"
-        description={<><span className="font-medium text-ink">{job?.company} — {job?.role}</span>, its stage history, resume and drafts will be permanently removed. Linked tasks stay in your task list.</>}
-        confirmLabel="Delete application"
+        title="Move this application to Trash?"
+        description={<><span className="font-medium text-ink">{job?.company} — {job?.role}</span>, its stage history, resume and drafts will move to Trash. You can restore it for 30 days. Linked tasks stay in your task list.</>}
+        confirmLabel="Move to Trash"
         loading={deleting}
         onConfirm={deleteJob}
       />
@@ -843,6 +848,30 @@ export default function JobsPage() {
     for (const list of Object.values(map)) list.sort((a, b) => Number(b.follow_up_overdue) - Number(a.follow_up_overdue) || a.position - b.position);
     return map;
   }, [jobs]);
+
+  const selection = useSelection(JOB_STAGES.flatMap((s) => byStage[s.value] ?? []).map((j) => j.id));
+  const trashed = useTrashedToast();
+  const refreshTasks = useRefreshTasks();
+  const [confirmBulk, setConfirmBulk] = React.useState(false);
+  const [bulkBusy, setBulkBusy] = React.useState(false);
+
+  async function runBulk(action: "delete" | "stage", stage?: string) {
+    const ids = selection.ids;
+    setBulkBusy(true);
+    try {
+      const { affected } = await api.post<{ affected: number }>("/jobs/bulk", { ids, action, stage });
+      const label = `${affected} application${affected === 1 ? "" : "s"}`;
+      if (action === "delete") trashed(`${label} moved to Trash.`, { job_ids: ids });
+      else toast.success(`${label} moved to ${JOB_STAGE_LABEL[stage ?? ""]}.`);
+      selection.clear();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      refreshTasks();
+      setBulkBusy(false);
+      setConfirmBulk(false);
+    }
+  }
 
   async function onCreated(job: JobApplication) {
     setAddOpen(false);
@@ -912,6 +941,8 @@ export default function JobsPage() {
           }
         />
       ) : (
+        <>
+        <SelectAllBar selection={selection} shown={jobs.length} noun="application" />
         <div className="grid auto-cols-[276px] grid-flow-col gap-3 overflow-x-auto pb-3" role="region" aria-label="Application pipeline">
           {JOB_STAGES.map((s) => {
             const items = byStage[s.value] ?? [];
@@ -930,8 +961,10 @@ export default function JobsPage() {
                     <div className="rounded-xl border border-dashed border-line px-3 py-8 text-center text-[11.5px] text-muted">Nothing here yet.</div>
                   ) : (
                     items.map((job) => (
-                      <button key={job.id} type="button" onClick={() => setSelectedId(job.id)} className="group block w-full rounded-xl border border-line bg-surface p-3 text-left transition-all hover:-translate-y-0.5 hover:border-line-strong hover:shadow-[var(--shadow-card)]">
-                        <div className="flex items-start justify-between gap-2">
+                      <div key={job.id} className="relative">
+                      <SelectBox checked={selection.selected.has(job.id)} label={`Select ${job.company}`} onToggle={(shift) => selection.toggle(job.id, shift)} className="absolute right-3 top-3 z-10" />
+                      <button type="button" onClick={() => setSelectedId(job.id)} className={cn(selection.selected.has(job.id) && "!border-orange/60 !bg-orange-soft/40", "group block w-full rounded-xl border border-line bg-surface p-3 text-left transition-all hover:-translate-y-0.5 hover:border-line-strong hover:shadow-[var(--shadow-card)]")}>
+                        <div className="flex items-start justify-between gap-2 pr-6">
                           <span className="flex min-w-0 items-center gap-2">
                             <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-[11px] font-semibold text-ink-2">{job.company.slice(0, 2).toUpperCase()}</span>
                             <span className="min-w-0">
@@ -949,6 +982,7 @@ export default function JobsPage() {
                           {(job.linked_tasks_count ?? 0) > 0 ? <span className="mono">{job.linked_tasks_count} task{job.linked_tasks_count === 1 ? "" : "s"}</span> : null}
                         </div>
                       </button>
+                      </div>
                     ))
                   )}
                 </div>
@@ -956,7 +990,25 @@ export default function JobsPage() {
             );
           })}
         </div>
+        </>
       )}
+
+      <BulkBar selection={selection}>
+        <Select value="" aria-label="Move selected applications to a stage" disabled={bulkBusy} onChange={(e) => (e.target.value ? void runBulk("stage", e.target.value) : undefined)} className={BULK_SELECT_CLASS}>
+          <option value="" className="text-ink">Move to stage…</option>
+          {JOB_STAGES.map((s) => <option key={s.value} value={s.value} className="text-ink">{s.label}</option>)}
+        </Select>
+        <BulkButton onClick={() => setConfirmBulk(true)} disabled={bulkBusy} danger><Trash2 className="h-3.5 w-3.5" /> Delete</BulkButton>
+      </BulkBar>
+      <ConfirmDialog
+        open={confirmBulk}
+        onOpenChange={setConfirmBulk}
+        title={`Move ${selection.count} application${selection.count === 1 ? "" : "s"} to Trash?`}
+        description="Notes, résumés and history go with them. You can restore everything from Trash for 30 days."
+        confirmLabel="Move to Trash"
+        loading={bulkBusy}
+        onConfirm={() => void runBulk("delete")}
+      />
 
       <AddJobDialog open={addOpen} onOpenChange={setAddOpen} onCreated={(job) => void onCreated(job)} />
       <JobSheet jobId={selectedId} onClose={() => setSelectedId(null)} />

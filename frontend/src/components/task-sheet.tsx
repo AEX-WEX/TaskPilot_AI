@@ -47,7 +47,8 @@ import {
   toDateTimeLocal,
 } from "@/lib/utils";
 import { Badge, Button, Input, Label, PriorityTicks, Select, Skeleton, Textarea } from "@/components/ui";
-import { ConfirmDialog, Menu, Sheet, Tip } from "@/components/ui/overlays";
+import { useTrashedToast } from "@/lib/trash";
+import { Menu, Sheet, Tip } from "@/components/ui/overlays";
 import { useUI } from "@/stores/ui";
 
 function duePreset(kind: "evening" | "tomorrow" | "nextweek"): Date {
@@ -133,7 +134,6 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
       setTagsText(task.tags.map((t) => t.name).join(", "));
       setEstimate(task.estimate_minutes ? String(task.estimate_minutes) : "");
       setNewSubtask("");
-      setConfirmDelete(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [task?.id]);
@@ -181,6 +181,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
   }, [saveNow]);
 
   // ---- Task mutations ----------------------------------------------------------
+  const trashed = useTrashedToast();
   const complete = useTaskAction(() => api.post<Task>(`/tasks/${taskId}/complete`), { success: "Task completed." });
   const restore = useTaskAction(() => api.post<Task>(`/tasks/${taskId}/restore`), { success: "Task restored." });
   const archive = useTaskAction(() => api.post<Task>(`/tasks/${taskId}/archive`), { success: "Task archived." });
@@ -188,7 +189,13 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
   const duplicate = useTaskAction(() => api.post<Task>(`/tasks/${taskId}/duplicate`), {
     success: () => "Task duplicated.",
   });
-  const remove = useTaskAction(() => api.del(`/tasks/${taskId}`), { success: "Task deleted." });
+  const remove = useTaskAction(() => api.del(`/tasks/${taskId}`), {
+    success: () => {
+      trashed("Task moved to Trash.", { task_ids: [taskId] });
+      closeTask();
+      return null;
+    },
+  });
   const overridePriority = useTaskAction((priority: number) => api.post<Task>(`/tasks/${taskId}/priority-override`, { priority }), {
     success: (t) => `Priority set to ${t.priority_code} · ${t.priority_label}. You're in control — this won't be changed automatically.`,
   });
@@ -216,7 +223,6 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
   const [tagsText, setTagsText] = React.useState("");
   const [estimate, setEstimate] = React.useState("");
   const [newSubtask, setNewSubtask] = React.useState("");
-  const [confirmDelete, setConfirmDelete] = React.useState(false);
   const [depToAdd, setDepToAdd] = React.useState("");
   const [candidateDeps, setCandidateDeps] = React.useState<Task[]>([]);
   const [loadingDeps, setLoadingDeps] = React.useState(false);
@@ -340,7 +346,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
                     onSuccess: (copy: Task) => openTask(copy.id),
                   }),
               },
-              { label: "Delete permanently", icon: <Trash2 />, danger: true, separatorBefore: true, onSelect: () => setConfirmDelete(true) },
+              { label: "Delete", icon: <Trash2 />, danger: true, separatorBefore: true, onSelect: () => remove.mutate(undefined as never) },
             ]}
           />
           <button type="button" aria-label="Close task details" onClick={closeTask} className="flex h-8 w-8 items-center justify-center rounded-full text-muted hover:bg-surface-2 hover:text-ink">
@@ -947,28 +953,11 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
             </Button>
           )}
         </div>
-        <Button variant="ghost" size="sm" className="text-danger hover:bg-danger/10" onClick={() => setConfirmDelete(true)}>
+        <Button variant="ghost" size="sm" className="text-danger hover:bg-danger/10" onClick={() => remove.mutate(undefined as never)}>
           <Trash2 className="h-3.5 w-3.5" /> Delete
         </Button>
       </div>
 
-      <ConfirmDialog
-        open={confirmDelete}
-        onOpenChange={setConfirmDelete}
-        title="Delete this task?"
-        description={
-          <>
-            <span className="font-medium text-ink">“{task.title}”</span> and its subtasks, attachments and history will be permanently removed.
-          </>
-        }
-        confirmLabel="Delete task"
-        loading={remove.isPending}
-        onConfirm={async () => {
-          await remove.mutateAsync(undefined as never).catch(() => undefined);
-          setConfirmDelete(false);
-          closeTask();
-        }}
-      />
     </>
   );
 }

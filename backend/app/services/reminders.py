@@ -383,4 +383,13 @@ async def run_scheduler_tick(db: AsyncSession, *, now: datetime | None = None, l
         log.warning("recurrence_repair_failed", error=str(exc))
         stats["errors"] += 1
 
+    try:
+        from app.services import trash
+
+        stats["purged"] = await trash.purge_expired(db, now)
+    except Exception as exc:  # noqa: BLE001
+        await db.rollback()
+        log.warning("trash_purge_failed", error=str(exc))
+        stats["errors"] += 1
+
     return stats

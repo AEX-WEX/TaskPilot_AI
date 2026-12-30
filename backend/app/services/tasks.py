@@ -11,6 +11,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.db import INCLUDE_TRASHED
 from app.core.errors import BadRequestError, ConflictError, NotFoundError
 from app.core.timeutil import day_bounds_utc, ensure_utc, get_zone, iso, utcnow
 from app.models.enums import PRIORITY_CODES, PRIORITY_LABELS, TASK_SORTS, TASK_VIEWS
@@ -34,6 +35,7 @@ from app.schemas.task import (
 )
 from app.services import priority as priority_engine
 from app.services import reminders
+from app.services import trash
 from app.services.auth import get_preferences
 from app.services.classification import classify_text, find_category_by_slug
 from app.services.priority import PriorityResult, evaluate_priority, priority_label, suggest_due_for
@@ -551,7 +553,7 @@ async def spawn_next_occurrence(
     now = ensure_utc(now) or utcnow()
     assert now is not None
     existing = (
-        await db.execute(select(Task).where(Task.recurrence_parent_id == task.id).limit(1))
+        await db.execute(select(Task).where(Task.recurrence_parent_id == task.id).limit(1).execution_options(**INCLUDE_TRASHED))
     ).scalars().first()
     if existing is not None:
         return None
@@ -634,10 +636,15 @@ async def repair_missing_recurrences(db: AsyncSession, *, now: datetime | None =
     ).scalars().unique().all()
     spawned = 0
     for task in completed:
-        child = (
-            await db.execute(select(Task.id).where(Task.recurrence_parent_id == task.id).limit(1))
+        # Checking the log, not the child itself: the user may have deleted that occurrence.
+        already_spawned = (
+            await db.execute(
+                select(TaskActivity.id)
+                .where(TaskActivity.task_id == task.id, TaskActivity.action == "recurrence_spawned")
+                .limit(1)
+            )
         ).scalar_one_or_none()
-        if child:
+        if already_spawned:
             continue
         user = await db.get(User, task.user_id)
         if not user:
@@ -1075,13 +1082,7 @@ def _remove_files(stored_paths: list[str]) -> None:
 
 
 async def delete_task(db: AsyncSession, user: User, task: Task) -> None:
-    file_paths = [a.stored_path for a in (task.attachments or [])]
-    title = task.title
-    task_id = task.id
-    await log_activity(db, user.id, None, title, "deleted", "Task deleted.", {"task_id": str(task_id)})
-    await db.delete(task)
-    await db.commit()
-    _remove_files(file_paths)
+    await trash.trash_tasks(db, user, [task], "Moved to trash.")
 
 
 async def duplicate_task(db: AsyncSession, user: User, task: Task) -> Task:
@@ -1199,17 +1200,10 @@ async def bulk_action(
     if not tasks:
         return 0
     affected = 0
-    files_to_remove: list[str] = []
     action = data.action
 
     if action == "delete":
-        for t in tasks:
-            files_to_remove.extend(a.stored_path for a in (t.attachments or []))
-            await log_activity(db, user.id, None, t.title, "deleted", "Task deleted (bulk).", {"task_id": str(t.id)})
-            await db.delete(t)
-        await db.commit()
-        _remove_files(files_to_remove)
-        return len(tasks)
+        return await trash.trash_tasks(db, user, tasks, "Moved to trash (bulk).")
 
     if action in {"complete", "restore", "archive", "unarchive"}:
         target = {"complete": "completed", "restore": "active", "archive": "archived", "unarchive": "unarchive"}[action]
@@ -1302,15 +1296,8 @@ async def reorder_tasks(db: AsyncSession, user: User, ids: list[uuid.UUID]) -> i
 
 
 async def clear_completed(db: AsyncSession, user: User) -> int:
-    """Delete every completed top-level task (bulk 'Clear finished')."""
+    """Move every completed top-level task to the trash (bulk 'Clear finished')."""
     tasks = list(
         (await db.execute(select(Task).where(Task.user_id == user.id, Task.status == "completed", Task.parent_id.is_(None)))).scalars().unique().all()
     )
-    files: list[str] = []
-    for t in tasks:
-        files.extend(a.stored_path for a in (t.attachments or []))
-        await log_activity(db, user.id, None, t.title, "deleted", "Cleared from finished tasks.", {"task_id": str(t.id)})
-        await db.delete(t)
-    await db.commit()
-    _remove_files(files)
-    return len(tasks)
+    return await trash.trash_tasks(db, user, tasks, "Cleared from finished tasks.")

@@ -208,7 +208,7 @@ export function useGmailStatus() {
 export function useRefreshTasks() {
   const qc = useQueryClient();
   return () => {
-    for (const key of [["tasks"], ["task"], ["dashboard"], ["categories"], ["analytics"], ["summary"], ["tags"], ["jobs"], ["job"]]) {
+    for (const key of [["tasks"], ["task"], ["dashboard"], ["categories"], ["analytics"], ["summary"], ["tags"], ["jobs"], ["job"], ["trash"]]) {
       qc.invalidateQueries({ queryKey: key });
     }
   };

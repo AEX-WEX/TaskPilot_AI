@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import uuid
+from typing import Literal
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -55,6 +57,17 @@ async def list_jobs(
 @router.post("/parse-jd", response_model=JDExtractOut)
 async def parse_jd(data: JDExtractIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     return await job_service.extract_job_description(db, user, data.text)
+
+
+class JobBulkIn(BaseModel):
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=500)
+    action: Literal["delete", "stage"]
+    stage: str | None = None
+
+
+@router.post("/bulk")
+async def bulk_jobs(data: JobBulkIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return {"affected": await job_service.bulk_action(db, user, data.ids, data.action, data.stage)}
 
 
 @router.post("/reorder")

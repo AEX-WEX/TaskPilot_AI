@@ -23,6 +23,8 @@ vi.mock("@/lib/hooks", () => ({
   useTaskAction: (fn: unknown, options?: Record<string, unknown>) => mocks.useTaskAction(fn, options),
 }));
 
+vi.mock("@/lib/trash", () => ({ useTrashedToast: () => vi.fn() }));
+
 function renderRow(ui: React.ReactElement) {
   return render(<Tooltip.Provider delayDuration={0}>{ui}</Tooltip.Provider>);
 }
@@ -101,7 +103,7 @@ describe("TaskRow", () => {
     const checkbox = screen.getByRole("checkbox", { name: "Select Draft the launch post" });
     expect(checkbox).toHaveAttribute("aria-checked", "false");
     await userEvent.click(checkbox);
-    expect(onToggleSelect).toHaveBeenCalledWith("task-open");
+    expect(onToggleSelect).toHaveBeenCalledWith("task-open", false);
     expect(useUI.getState().selectedTaskId).toBe("task-open");
   });
 

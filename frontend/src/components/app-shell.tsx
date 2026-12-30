@@ -26,6 +26,7 @@ import {
   Settings,
   Sparkles,
   Sun,
+  Trash2,
   SunMoon,
   UserRound,
   Wand2,
@@ -121,6 +122,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const bottom: NavItem[] = [
     { href: "/finished", label: "Finished", icon: CheckCircle2 },
     { href: "/archived", label: "Archived", icon: Archive },
+    { href: "/trash", label: "Trash", icon: Trash2 },
     { href: "/settings", label: "Settings", icon: Settings },
   ];
 

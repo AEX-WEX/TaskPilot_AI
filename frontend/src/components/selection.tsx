@@ -1,0 +1,97 @@
+"use client";
+
+import * as React from "react";
+import { Check, Minus, X } from "lucide-react";
+import type { Selection } from "@/lib/use-selection";
+import { cn } from "@/lib/utils";
+
+export function SelectBox({
+  checked,
+  mixed = false,
+  label,
+  onToggle,
+  className,
+}: {
+  checked: boolean;
+  mixed?: boolean;
+  label: string;
+  onToggle: (shiftKey: boolean) => void;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={mixed ? "mixed" : checked}
+      aria-label={label}
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle(e.shiftKey);
+      }}
+      className={cn(
+        "flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[6px] border transition-colors",
+        checked || mixed ? "border-orange bg-orange text-white" : "border-muted/70 bg-surface text-transparent hover:border-orange",
+        className,
+      )}
+    >
+      {mixed ? <Minus className="h-3 w-3" strokeWidth={3} /> : <Check className="h-3 w-3" strokeWidth={3} />}
+    </button>
+  );
+}
+
+/** "Select all" control shown above a list. `total` is the full match count, which can exceed what is loaded. */
+export function SelectAllBar({ selection, shown, total = shown, noun }: { selection: Selection; shown: number; total?: number; noun: string }) {
+  const label = total > shown ? `Select all ${shown} shown (of ${total})` : `Select all ${shown} ${noun}${shown === 1 ? "" : "s"}`;
+  return (
+    <div className="mb-2 flex items-center gap-2.5 px-2.5 text-[12.5px] text-ink-2">
+      <SelectBox checked={selection.all} mixed={selection.some} label={selection.all ? "Clear selection" : label} onToggle={selection.toggleAll} />
+      <button type="button" tabIndex={-1} aria-hidden onClick={selection.toggleAll} className="font-medium hover:text-ink">
+        {selection.count > 0 ? `${selection.count} selected` : label}
+      </button>
+      {selection.count > 0 ? (
+        <span className="hidden text-muted sm:inline">Shift-click selects a range · Esc clears</span>
+      ) : null}
+    </div>
+  );
+}
+
+/** Floating toolbar shown while something is selected. */
+export function BulkBar({ selection, children }: { selection: Selection; children: React.ReactNode }) {
+  if (selection.count === 0) return null;
+  return (
+    <div className="pointer-events-none fixed inset-x-0 bottom-5 z-40 flex justify-center px-4">
+      <div role="toolbar" aria-label="Actions for selected items" className="animate-rise pointer-events-auto flex max-w-full flex-wrap items-center gap-1.5 rounded-2xl border border-line-strong bg-ink px-3 py-2 text-paper shadow-[var(--shadow-pop)]">
+        <span className="mono px-1.5 text-[11.5px] font-semibold">{selection.count} selected</span>
+        <span className="mx-0.5 h-5 w-px bg-paper/20" aria-hidden />
+        {children}
+        <button
+          type="button"
+          onClick={selection.clear}
+          className="ml-1 flex h-7 w-7 items-center justify-center rounded-full text-paper/70 hover:bg-paper/15 hover:text-paper"
+          aria-label="Clear selection"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function BulkButton({ children, onClick, disabled, danger }: { children: React.ReactNode; onClick: () => void; disabled?: boolean; danger?: boolean }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={cn(
+        "inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium transition-colors disabled:opacity-50",
+        // The bar uses inverted colours, so the readable red differs per theme.
+        danger ? "text-[#FFB4A3] hover:bg-danger/25 dark:text-[#A3261B]" : "text-paper hover:bg-paper/15",
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
+export const BULK_SELECT_CLASS = "!h-7 !w-auto !rounded-full !border-paper/20 !bg-paper/10 !px-2.5 !text-[12px] !text-paper";

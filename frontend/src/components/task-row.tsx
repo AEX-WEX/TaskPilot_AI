@@ -22,15 +22,17 @@ import {
 import type { Task } from "@/lib/types";
 import { api } from "@/lib/api";
 import { useTaskAction } from "@/lib/hooks";
+import { useTrashedToast } from "@/lib/trash";
 import { cn, formatDue, priorityMeta } from "@/lib/utils";
 import { Badge, Button, PriorityTicks } from "@/components/ui";
-import { ConfirmDialog, Menu, Tip } from "@/components/ui/overlays";
+import { Menu, Tip } from "@/components/ui/overlays";
+import { SelectBox } from "@/components/selection";
 import { useUI } from "@/stores/ui";
 
 interface TaskRowProps {
   task: Task;
   selected?: boolean;
-  onToggleSelect?: (id: string) => void;
+  onToggleSelect?: (id: string, shiftKey: boolean) => void;
   selectable?: boolean;
   dragHandleProps?: Record<string, unknown>;
   dragging?: boolean;
@@ -79,7 +81,7 @@ export function TaskRow({
   showCategory = true,
 }: TaskRowProps) {
   const openTask = useUI((s) => s.openTask);
-  const [confirmDelete, setConfirmDelete] = React.useState(false);
+  const trashed = useTrashedToast();
   const meta = priorityMeta(task.priority);
   const completed = task.status === "completed";
   const archived = task.status === "archived";
@@ -89,7 +91,12 @@ export function TaskRow({
   const archive = useTaskAction(() => api.post<Task>(`/tasks/${task.id}/archive`), { success: "Task archived." });
   const unarchive = useTaskAction(() => api.post<Task>(`/tasks/${task.id}/unarchive`), { success: "Task moved back to open." });
   const duplicate = useTaskAction(() => api.post<Task>(`/tasks/${task.id}/duplicate`), { success: "Task duplicated." });
-  const remove = useTaskAction(() => api.del(`/tasks/${task.id}`), { success: "Task deleted." });
+  const remove = useTaskAction(() => api.del(`/tasks/${task.id}`), {
+    success: () => {
+      trashed("Task moved to Trash.", { task_ids: [task.id] });
+      return null;
+    },
+  });
 
   const busy = complete.isPending || restore.isPending || archive.isPending || unarchive.isPending;
 
@@ -129,24 +136,12 @@ export function TaskRow({
         ) : null}
 
         {selectable ? (
-          <button
-            type="button"
-            role="checkbox"
-            aria-checked={selected}
-            aria-label={selected ? `Deselect ${task.title}` : `Select ${task.title}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleSelect?.(task.id);
-            }}
-            className={cn(
-              "mt-0.5 flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[6px] border transition-all",
-              selected
-                ? "border-orange bg-orange text-white opacity-100"
-                : "border-line-strong bg-surface text-transparent hover:border-orange/70 group-hover:opacity-100 md:opacity-0",
-            )}
-          >
-            <Check className="h-3 w-3" strokeWidth={3} />
-          </button>
+          <SelectBox
+            checked={selected}
+            label={selected ? `Deselect ${task.title}` : `Select ${task.title}`}
+            onToggle={(shiftKey) => onToggleSelect?.(task.id, shiftKey)}
+            className="mt-0.5"
+          />
         ) : null}
 
         <button
@@ -267,31 +262,13 @@ export function TaskRow({
                     ? { label: "Unarchive", icon: <ArchiveRestore />, onSelect: () => unarchive.mutate(undefined as never) }
                     : { label: "Archive", icon: <Archive />, onSelect: () => archive.mutate(undefined as never) },
                   { label: "Duplicate", icon: <Copy />, onSelect: () => duplicate.mutate(undefined as never) },
-                  { label: "Delete", icon: <Trash2 />, danger: true, separatorBefore: true, onSelect: () => setConfirmDelete(true) },
+                  { label: "Delete", icon: <Trash2 />, danger: true, separatorBefore: true, onSelect: () => remove.mutate(undefined as never) },
                 ]}
               />
             </div>
           </div>
         </div>
       </div>
-
-      <ConfirmDialog
-        open={confirmDelete}
-        onOpenChange={setConfirmDelete}
-        title="Delete this task?"
-        description={
-          <>
-            <span className="font-medium text-ink">“{task.title}”</span> and its subtasks, attachments and history will be permanently
-            removed. Archive it instead if you might want it back.
-          </>
-        }
-        confirmLabel="Delete task"
-        loading={remove.isPending}
-        onConfirm={async () => {
-          await remove.mutateAsync(undefined as never).catch(() => undefined);
-          setConfirmDelete(false);
-        }}
-      />
     </>
   );
 }

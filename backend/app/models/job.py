@@ -6,10 +6,10 @@ from datetime import datetime
 from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.models.base import Base, JSONType, TimestampMixin, UUIDPk, utcnow
+from app.models.base import Base, JSONType, TimestampMixin, TrashMixin, UUIDPk, utcnow
 
 
-class JobApplication(Base, UUIDPk, TimestampMixin):
+class JobApplication(Base, UUIDPk, TimestampMixin, TrashMixin):
     __tablename__ = "job_applications"
 
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)

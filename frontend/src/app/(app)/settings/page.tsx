@@ -1291,7 +1291,7 @@ function DataSection() {
         open={confirmClear}
         onOpenChange={setConfirmClear}
         title="Clear all finished tasks?"
-        description="Completed tasks and their subtasks, attachments and history are permanently deleted. Open and archived tasks are untouched."
+        description="Completed tasks move to Trash with their subtasks and attachments, and you can restore them for 30 days. Open and archived tasks are untouched."
         confirmLabel="Clear finished tasks"
         loading={clearing}
         onConfirm={() => void clearCompleted()}

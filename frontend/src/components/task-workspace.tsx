@@ -34,11 +34,14 @@ import {
 import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
 import { useCategories, useRefreshTasks, useTasks } from "@/lib/hooks";
+import { useTrashedToast } from "@/lib/trash";
 import type { Task, TaskListOut } from "@/lib/types";
+import { useSelection } from "@/lib/use-selection";
 import { cn, PRIORITIES } from "@/lib/utils";
 import { Button, EmptyState, ErrorState, Input, Segmented, Select, Skeleton } from "@/components/ui";
 import { ConfirmDialog } from "@/components/ui/overlays";
 import { PageHeader } from "@/components/page-header";
+import { BULK_SELECT_CLASS, BulkBar, BulkButton, SelectAllBar } from "@/components/selection";
 import { SortableTaskRow, TaskRow } from "@/components/task-row";
 import { MonthCalendar } from "@/components/month-calendar";
 import { useUI, type ViewMode } from "@/stores/ui";
@@ -121,7 +124,6 @@ export function TaskWorkspace({
   const [priorities, setPriorities] = React.useState<number[]>([]);
   const [sort, setSort] = React.useState("");
   const [category, setCategory] = React.useState("");
-  const [selected, setSelected] = React.useState<Set<string>>(new Set());
   const [confirmBulkDelete, setConfirmBulkDelete] = React.useState(false);
   const [localOrder, setLocalOrder] = React.useState<string[] | null>(null);
 
@@ -166,20 +168,10 @@ export function TaskWorkspace({
     return [...items].sort((a, b) => (idx.get(a.id) ?? 1e9) - (idx.get(b.id) ?? 1e9));
   }, [items, localOrder]);
 
-  // Drop selections for tasks that are no longer visible.
-  React.useEffect(() => {
-    setSelected((prev) => {
-      if (prev.size === 0) return prev;
-      const visible = new Set(items.map((t) => t.id));
-      let changed = false;
-      const next = new Set<string>();
-      for (const id of prev) {
-        if (visible.has(id)) next.add(id);
-        else changed = true;
-      }
-      return changed ? next : prev;
-    });
-  }, [items]);
+  // Board columns group by priority, so ranges must follow that order there.
+  const selection = useSelection(
+    (mode === "board" ? [...ordered].sort((a, b) => a.priority - b.priority) : mode === "calendar" ? [] : ordered).map((t) => t.id),
+  );
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -188,15 +180,6 @@ export function TaskWorkspace({
 
   const isFinished = apiView === "finished";
   const isArchived = apiView === "archived";
-
-  function toggleSelect(id: string) {
-    setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
 
   async function onDragEnd(event: DragEndEvent) {
     const { active, over } = event;
@@ -216,13 +199,13 @@ export function TaskWorkspace({
   }
 
   const bulk = useBulkMutation(viewKey, () => {
-    setSelected(new Set());
+    selection.clear();
     setLocalOrder(null);
     refresh();
   });
 
   function runBulk(action: string, extra: Record<string, unknown> = {}) {
-    const ids = Array.from(selected);
+    const ids = selection.ids;
     if (!ids.length) return;
     bulk.mutate({ ids, action, ...extra });
   }
@@ -378,6 +361,10 @@ export function TaskWorkspace({
         </div>
       </div>
 
+      {ordered.length > 0 && mode !== "calendar" && !query.isError ? (
+        <SelectAllBar selection={selection} shown={ordered.length} total={total} noun="task" />
+      ) : null}
+
       {/* Content */}
       {query.isLoading ? (
         <div className="space-y-2" aria-busy="true" aria-label="Loading tasks">
@@ -440,7 +427,7 @@ export function TaskWorkspace({
                     <div className="rounded-xl border border-dashed border-line-strong/70 px-3 py-6 text-center text-[12px] text-muted">Nothing here</div>
                   ) : (
                     column.map((t) => (
-                      <TaskRow key={t.id} task={t} dense selected={selected.has(t.id)} onToggleSelect={toggleSelect} />
+                      <TaskRow key={t.id} task={t} dense selected={selection.selected.has(t.id)} onToggleSelect={selection.toggle} />
                     ))
                   )}
                 </div>
@@ -460,11 +447,11 @@ export function TaskWorkspace({
                     key={t.id}
                     id={t.id}
                     task={t}
-                    selected={selected.has(t.id)}
-                    onToggleSelect={toggleSelect}
+                    selected={selection.selected.has(t.id)}
+                    onToggleSelect={selection.toggle}
                   />
                 ) : (
-                  <TaskRow key={t.id} task={t} selected={selected.has(t.id)} onToggleSelect={toggleSelect} />
+                  <TaskRow key={t.id} task={t} selected={selection.selected.has(t.id)} onToggleSelect={selection.toggle} />
                 ),
               )}
             </div>
@@ -477,11 +464,7 @@ export function TaskWorkspace({
       ) : null}
 
       {/* Bulk action bar */}
-      {selected.size > 0 ? (
-        <div className="pointer-events-none fixed inset-x-0 bottom-5 z-40 flex justify-center px-4">
-          <div className="animate-rise pointer-events-auto flex max-w-full flex-wrap items-center gap-1.5 rounded-2xl border border-line-strong bg-ink px-3 py-2 text-paper shadow-[var(--shadow-pop)]">
-            <span className="mono px-1.5 text-[11.5px] font-semibold">{selected.size} selected</span>
-            <span className="mx-0.5 h-5 w-px bg-paper/20" aria-hidden />
+      <BulkBar selection={selection}>
             {isFinished || isArchived ? (
               <>
                 <BulkButton onClick={() => runBulk(isArchived ? "unarchive" : "restore")} disabled={bulk.isPending}>
@@ -515,7 +498,7 @@ export function TaskWorkspace({
                     if (e.target.value === "") return;
                     runBulk("priority", { priority: Number(e.target.value) });
                   }}
-                  className="!h-7 !w-auto !rounded-full !border-paper/20 !bg-paper/10 !px-2.5 !text-[12px] !text-paper"
+                  className={BULK_SELECT_CLASS}
                 >
                   <option value="" className="text-ink">Set priority…</option>
                   {PRIORITIES.map((p, i) => (
@@ -529,24 +512,14 @@ export function TaskWorkspace({
             <BulkButton onClick={() => setConfirmBulkDelete(true)} disabled={bulk.isPending} danger>
               <Trash2 className="h-3.5 w-3.5" /> Delete
             </BulkButton>
-            <button
-              type="button"
-              onClick={() => setSelected(new Set())}
-              className="ml-1 flex h-7 w-7 items-center justify-center rounded-full text-paper/70 hover:bg-paper/15 hover:text-paper"
-              aria-label="Clear selection"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-      ) : null}
+      </BulkBar>
 
       <ConfirmDialog
         open={confirmBulkDelete}
         onOpenChange={setConfirmBulkDelete}
-        title={`Delete ${selected.size} task${selected.size === 1 ? "" : "s"}?`}
-        description="This permanently removes the selected tasks along with their subtasks, attachments and history. Archive them instead if you might want them back."
-        confirmLabel="Delete permanently"
+        title={`Move ${selection.count} task${selection.count === 1 ? "" : "s"} to Trash?`}
+        description="Their subtasks and attachments go with them. You can restore everything from Trash for 30 days."
+        confirmLabel="Move to Trash"
         loading={bulk.isPending}
         onConfirm={() => {
           runBulk("delete");
@@ -557,34 +530,9 @@ export function TaskWorkspace({
   );
 }
 
-function BulkButton({
-  children,
-  onClick,
-  disabled,
-  danger,
-}: {
-  children: React.ReactNode;
-  onClick: () => void;
-  disabled?: boolean;
-  danger?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      className={cn(
-        "inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium transition-colors disabled:opacity-50",
-        danger ? "text-[#FFB4A3] hover:bg-danger/25" : "text-paper hover:bg-paper/15",
-      )}
-    >
-      {children}
-    </button>
-  );
-}
-
 function useBulkMutation(viewKey: string, onDone: () => void) {
   const [pending, setPending] = React.useState(false);
+  const trashed = useTrashedToast();
   const mutate = React.useCallback(
     async (payload: { ids: string[]; action: string; [key: string]: unknown }) => {
       setPending(true);
@@ -596,14 +544,14 @@ function useBulkMutation(viewKey: string, onDone: () => void) {
           restore: "restored",
           archive: "archived",
           unarchive: "moved back to open",
-          delete: "deleted",
           priority: "re-prioritised",
           due: "rescheduled",
           today: "due today",
           tomorrow: "due tomorrow",
           category: "recategorised",
         };
-        toast.success(`${n} task${n === 1 ? "" : "s"} ${label[payload.action] ?? "updated"}.`);
+        if (payload.action === "delete") trashed(`${n} task${n === 1 ? "" : "s"} moved to Trash.`, { task_ids: payload.ids });
+        else toast.success(`${n} task${n === 1 ? "" : "s"} ${label[payload.action] ?? "updated"}.`);
         onDone();
       } catch (err) {
         toast.error(errorMessage(err));
@@ -612,7 +560,7 @@ function useBulkMutation(viewKey: string, onDone: () => void) {
       }
       void viewKey;
     },
-    [onDone, viewKey],
+    [onDone, trashed, viewKey],
   );
   return { mutate, isPending: pending };
 }
