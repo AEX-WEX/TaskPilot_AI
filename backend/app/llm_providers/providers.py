@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from app.core.config import settings
 from app.llm_providers.base import (
     BaseLLMProvider,
     HealthResult,
@@ -123,6 +124,7 @@ class ChatModelProvider(BaseLLMProvider):
                 base_url=cfg.base_url or "http://127.0.0.1:11434",
                 temperature=temperature,
                 num_predict=max_tokens,
+                num_ctx=settings.ollama_num_ctx,
                 validate_model_on_init=False,
                 client_kwargs={"timeout": timeout},
             )

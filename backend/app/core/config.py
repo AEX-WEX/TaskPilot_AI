@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     celery_result_backend: str = "redis://localhost:6380/2"
 
     ollama_base_url: str = "http://127.0.0.1:11434"
+    # Context length requested from Ollama. Its own default can be far larger than needed and exhaust memory.
+    ollama_num_ctx: int = 8192
 
     frontend_url: str = "http://localhost:3000"
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
