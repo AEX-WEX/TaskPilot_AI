@@ -35,7 +35,53 @@ function Start-App($name, $exe, $arguments, $dir) {
         -RedirectStandardOutput (Join-Path $logs "$name.log") `
         -RedirectStandardError (Join-Path $logs "$name.error.log")
     $null = $p.Handle
-    [pscustomobject]@{ Name = $name; Process = $p; Reported = $false }
+    [pscustomobject]@{ Name = $name; Process = $p; Reported = $false; Exe = $exe; Arguments = $arguments; Dir = $dir }
+}
+
+function Stop-App($app) {
+    if (-not $app.Process.HasExited) {
+        cmd /c "taskkill /T /F /PID $($app.Process.Id) >nul 2>&1"
+        $null = $app.Process.WaitForExit(10000)
+    }
+}
+
+function Invoke-Backend($arguments, $log) {
+    Push-Location $backend
+    try {
+        cmd /c "`"$python`" $arguments > `"$logs\$log.log`" 2>&1"
+        $LASTEXITCODE -eq 0
+    }
+    finally { Pop-Location }
+}
+
+function Get-CodeState {
+    # Changes whenever a backend code file or the .env file is edited, added or removed.
+    $files = @(Get-ChildItem "$backend\app", "$backend\migrations" -Recurse -File -Filter *.py -ErrorAction SilentlyContinue)
+    $files += @(Get-Item "$backend\.env" -ErrorAction SilentlyContinue)
+    ($files | ForEach-Object { "$($_.FullName)|$($_.LastWriteTimeUtc.Ticks)|$($_.Length)" }) -join "`n"
+}
+
+function Restart-Backend($services) {
+    Write-Host "`n$(Get-Date -Format HH:mm:ss) Code changed. Restarting..." -ForegroundColor Cyan
+    if (-not (Invoke-Backend '-c "import app.main, app.workers.scheduler, app.workers.celery_app, app.workers.tasks"' 'reload')) {
+        Write-Host 'The new code has an error, so the running version was left alone. See logs\reload.log' -ForegroundColor Red
+        return
+    }
+    foreach ($app in $services) { Stop-App $app }
+    if (-not (Invoke-Backend '-m alembic upgrade head' 'migrations')) {
+        foreach ($app in $services) { $app.Reported = $true }
+        Write-Host 'Updating the database failed, so the backend is stopped. See logs\migrations.log' -ForegroundColor Red
+        return
+    }
+    foreach ($app in $services) {
+        $app.Process = (Start-App $app.Name $app.Exe $app.Arguments $app.Dir).Process
+        $app.Reported = $false
+    }
+    try {
+        Wait-App $services[0] $readyUrl 120
+        Write-Host "$(Get-Date -Format HH:mm:ss) Restarted with the new code." -ForegroundColor Green
+    }
+    catch { Write-Host $_.Exception.Message -ForegroundColor Red }
 }
 
 function Wait-App($app, $url, $seconds) {
@@ -83,12 +129,9 @@ try {
     cmd /c "docker compose -f `"$root\docker-compose.yml`" up -d --wait db redis 2>&1"
     if ($LASTEXITCODE -ne 0) { throw 'The database or Valkey did not start.' }
 
+    $codeState = Get-CodeState
     Write-Step 'Database updates'
-    Push-Location $backend
-    cmd /c "`"$python`" -m alembic upgrade head > `"$logs\migrations.log`" 2>&1"
-    $code = $LASTEXITCODE
-    Pop-Location
-    if ($code -ne 0) { throw 'Updating the database failed. See logs\migrations.log' }
+    if (-not (Invoke-Backend '-m alembic upgrade head' 'migrations')) { throw 'Updating the database failed. See logs\migrations.log' }
 
     Write-Step 'Ollama (local AI)'
     if (-not (Test-Url 'http://127.0.0.1:11434/api/version')) {
@@ -104,19 +147,29 @@ try {
     $apps += $api
     $web = Start-App 'frontend' 'node.exe' 'node_modules/next/dist/bin/next dev -p 3000' $frontend
     $apps += $web
-    $apps += Start-App 'scheduler' $python '-m app.workers.scheduler' $backend
-    $apps += Start-App 'worker' $python '-m celery -A app.workers.celery_app:celery_app worker --loglevel=info --pool=solo' $backend
+    $scheduler = Start-App 'scheduler' $python '-m app.workers.scheduler' $backend
+    $apps += $scheduler
+    $worker = Start-App 'worker' $python '-m celery -A app.workers.celery_app:celery_app worker --loglevel=info --pool=solo' $backend
+    $apps += $worker
+    $services = $api, $scheduler, $worker
     Wait-App $api $readyUrl 120
     Wait-App $web $appUrl 180
 
     Start-Process $appUrl
     Write-Host "`nTaskPilot is running at $appUrl" -ForegroundColor Green
     Write-Host 'Keep this window open. Close it to stop TaskPilot.'
+    Write-Host 'Code changes are picked up automatically.'
     Write-Host "Logs: $logs"
 
     while ($true) {
         $Host.UI.RawUI.WindowTitle = 'TaskPilot AI - close to stop'   # Next.js renames the window
         Start-Sleep 3
+        $now = Get-CodeState
+        if ($now -ne $codeState) {
+            # Wait until a series of edits is finished, so it restarts once.
+            do { $codeState = $now; Start-Sleep 3; $now = Get-CodeState } while ($now -ne $codeState)
+            Restart-Backend $services
+        }
         foreach ($app in $apps) {
             if ($app.Process.HasExited -and -not $app.Reported) {
                 $app.Reported = $true
@@ -132,6 +185,6 @@ catch {
 }
 finally {
     foreach ($app in $apps) {
-        if (-not $app.Process.HasExited) { cmd /c "taskkill /T /F /PID $($app.Process.Id) >nul 2>&1" }
+        Stop-App $app
     }
 }

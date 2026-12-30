@@ -893,9 +893,9 @@ async def sanitize_plan(
             if atype == "create_subtasks" and not subs:
                 warnings.append("Skipped subtasks action with no subtasks.")
                 continue
+        if a.get("recurrence_freq") and (atype == "update_task" or (atype == "create_task" and a["recurrence_freq"] != "none")):
+            clean["recurrence_freq"] = a["recurrence_freq"]
         if atype == "create_task":
-            if a.get("recurrence_freq"):
-                clean["recurrence_freq"] = a["recurrence_freq"]
             before = new_index.get(a["after_action"]) if isinstance(a.get("after_action"), int) else None
             if before is not None and actions[before]["type"] == "create_task":
                 clean["after_action"] = before
@@ -912,13 +912,19 @@ async def sanitize_plan(
     }
 
 
+REPEAT_LABELS = {
+    "daily": "every day", "weekdays": "every weekday", "weekly": "every week", "monthly": "every month", "yearly": "every year",
+}
+
+
 def plan_action_label(action: dict) -> str:
     """One line naming the task and what happens to it. Due date and priority are left to the UI,
     which shows them next to this in the user's own timezone."""
     atype = action.get("type")
     name = f"“{action.get('task_title') or 'task'}”"
     if atype == "create_task":
-        return f"New task: {action.get('title')}"
+        repeat = REPEAT_LABELS.get(action.get("recurrence_freq") or "")
+        return f"New task: {action.get('title')}" + (f" ({repeat})" if repeat else "")
     if atype == "update_task":
         bits = []
         if action.get("title"):
@@ -927,6 +933,8 @@ def plan_action_label(action: dict) -> str:
             bits.append(f"category → {action['category_slug']}")
         if action.get("estimate_minutes"):
             bits.append(f"estimate {action['estimate_minutes']}m")
+        if action.get("recurrence_freq"):
+            bits.append(REPEAT_LABELS.get(action["recurrence_freq"], "stop repeating"))
         return f"{name}: {', '.join(bits)}" if bits else str(action.get("task_title") or "Edit details")
     if atype == "complete_task":
         return f"Mark {name} complete"
@@ -1011,6 +1019,8 @@ async def execute_plan_actions(
                     data["category_id"] = by_slug[action["category_slug"]].id
                 if action.get("tags"):
                     data["tags"] = action["tags"]
+                if action.get("recurrence_freq"):
+                    data["recurrence"] = _recurrence_from(action["recurrence_freq"], None)
                 from app.schemas.task import TaskUpdate
                 await task_service.update_task(db, user, task, TaskUpdate(**data))
                 results.append({"index": idx, "type": atype, "status": "done", "task_id": str(task.id), "detail": f"Updated “{task.title}”."})

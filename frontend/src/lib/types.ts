@@ -105,6 +105,8 @@ export interface Task {
   due_at: string | null;
   estimate_minutes: number | null;
   recurrence: Recurrence | null;
+  /** Times done in a row; only on repeating tasks. */
+  streak?: { current: number; best: number } | null;
   category: Category | null;
   category_source: string;
   category_override: boolean;

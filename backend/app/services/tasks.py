@@ -1,7 +1,6 @@
 """Task service: CRUD, subtasks, dependencies, recurrence, bulk ops and serialization."""
 from __future__ import annotations
 
-import calendar
 import uuid
 from collections import defaultdict
 from datetime import datetime, time as dtime, timedelta, timezone
@@ -34,6 +33,7 @@ from app.schemas.task import (
     TaskUpdate,
 )
 from app.services import priority as priority_engine
+from app.services import recurrence as recurring
 from app.services import reminders
 from app.services import trash
 from app.services.auth import get_preferences
@@ -220,6 +220,10 @@ async def serialize_tasks(
             if len(activity_map[row.task_id]) < 40:  # type: ignore[index]
                 activity_map[row.task_id].append(ActivityOut.model_validate(row))  # type: ignore[index]
 
+    tz_name = None
+    if any(t.recurrence for t in tasks):
+        tz_name = (await db.execute(select(User.timezone).where(User.id == user_id))).scalar_one_or_none()
+
     out: list[TaskOut] = []
     for t in tasks:
         due = ensure_utc(t.due_at)
@@ -250,6 +254,7 @@ async def serialize_tasks(
                 due_at=due,
                 estimate_minutes=t.estimate_minutes,
                 recurrence=t.recurrence,
+                streak=recurring.streak_view(t, tz_name, now),
                 category=CategoryOut.model_validate(t.category) if t.category else None,
                 category_source=t.category_source,
                 category_override=bool(t.category_override),
@@ -481,63 +486,6 @@ async def set_dependencies(db: AsyncSession, user: User, task: Task, depends_on_
 # Recurrence
 # --------------------------------------------------------------------------------------
 
-def _next_after(base: datetime, recurrence: dict) -> datetime:
-    freq = recurrence.get("freq")
-    interval = max(1, int(recurrence.get("interval") or 1))
-    if freq == "daily":
-        return base + timedelta(days=interval)
-    if freq == "weekdays":
-        nxt = base + timedelta(days=1)
-        while nxt.weekday() >= 5:
-            nxt += timedelta(days=1)
-        return nxt
-    if freq == "weekly":
-        days = sorted({int(d) for d in (recurrence.get("days") or [])})
-        if not days:
-            return base + timedelta(weeks=interval)
-        for step in range(1, 8):
-            cand = base + timedelta(days=step)
-            if cand.weekday() in days:
-                # honour interval > 1 by jumping whole weeks from the found weekday
-                if interval > 1:
-                    cand = cand + timedelta(weeks=interval - 1)
-                return cand
-        return base + timedelta(weeks=interval)
-    if freq == "monthly":
-        month_index = base.month - 1 + interval
-        year = base.year + month_index // 12
-        month = month_index % 12 + 1
-        day = min(base.day, calendar.monthrange(year, month)[1])
-        return base.replace(year=year, month=month, day=day)
-    if freq == "yearly":
-        year = base.year + interval
-        day = min(base.day, calendar.monthrange(year, base.month)[1])
-        return base.replace(year=year, day=day)
-    return base + timedelta(days=1)
-
-
-def compute_next_occurrence(base_due: datetime | None, recurrence: dict | None, now: datetime) -> datetime | None:
-    if not recurrence:
-        return None
-    base = ensure_utc(base_due) or ensure_utc(now)
-    now = ensure_utc(now)
-    assert base is not None and now is not None
-    until = None
-    if recurrence.get("until"):
-        try:
-            until = ensure_utc(datetime.fromisoformat(str(recurrence["until"]).replace("Z", "+00:00")))
-        except Exception:
-            until = None
-    nxt = _next_after(base, recurrence)
-    guard = 0
-    while nxt <= now and guard < 500:
-        nxt = _next_after(nxt, recurrence)
-        guard += 1
-    if until is not None and nxt > until:
-        return None
-    return ensure_utc(nxt)
-
-
 async def spawn_next_occurrence(
     db: AsyncSession,
     user: User,
@@ -555,9 +503,14 @@ async def spawn_next_occurrence(
     existing = (
         await db.execute(select(Task).where(Task.recurrence_parent_id == task.id).limit(1).execution_options(**INCLUDE_TRASHED))
     ).scalars().first()
+    streak = recurring.streak_after(
+        task.streak_state, task.recurrence, task.due_at, ensure_utc(task.completed_at) or now, user.timezone
+    )
     if existing is not None:
+        if existing.status == "active":
+            existing.streak_state = streak
         return None
-    next_due = compute_next_occurrence(task.due_at, task.recurrence, now)
+    next_due = recurring.compute_next_occurrence(task.due_at, task.recurrence, now, user.timezone)
     if next_due is None:
         return None
 
@@ -582,6 +535,7 @@ async def spawn_next_occurrence(
         job_application_id=task.job_application_id,
         source="recurring",
         recurrence_parent_id=task.id,
+        streak_state=streak,
         now=now,
         commit=False,
         pref=pref,
@@ -614,6 +568,78 @@ async def spawn_next_occurrence(
         f"Next occurrence scheduled for {iso(next_due)}.", {"next_task_id": str(child.id), "next_due_at": iso(next_due)},
     )
     return child
+
+
+async def _undo_next_occurrence(db: AsyncSession, user: User, task: Task) -> None:
+    """A repeating task was reopened: take back the occurrence that completing it created, unless
+    something was done with it since. Otherwise the same task would be listed twice."""
+    child = (await db.execute(select(Task).where(Task.recurrence_parent_id == task.id).limit(1))).scalars().first()
+    if child is None or child.status != "active":
+        return
+    touched = child.attachments or (
+        await db.execute(
+            select(TaskActivity.id).where(TaskActivity.task_id == child.id, TaskActivity.action != "created").limit(1)
+        )
+    ).scalar_one_or_none()
+    if not touched:
+        touched = (
+            await db.execute(select(Task.id).where(Task.parent_id == child.id, Task.status != "active").limit(1))
+        ).scalar_one_or_none()
+    if touched:
+        child.streak_state = task.streak_state
+        return
+    await reminders.remove_task_reminders(db, child.id, only_pending=False)
+    await db.execute(delete(TaskActivity).where(TaskActivity.task_id == child.id))
+    await db.delete(child)
+    await db.flush()
+
+
+async def _skip_missed_days(db: AsyncSession, user: User, task: Task, now: datetime) -> bool:
+    """Move a daily task whose day has passed to today, so it is asked for again. The streak ends."""
+    if task.status != "active" or task.parent_id is not None:
+        return False
+    due = recurring.missed_until(task.due_at, task.recurrence, now, user.timezone)
+    if due is None:
+        return False
+    missed = ensure_utc(task.due_at).astimezone(get_zone(user.timezone))  # type: ignore[union-attr]
+    task.due_at = due
+    # A new day starts with a fresh checklist.
+    for sub in (await db.execute(select(Task).where(Task.parent_id == task.id, Task.status == "completed"))).scalars().all():
+        sub.status = "active"
+        sub.completed_at = None
+    await log_activity(db, user.id, task.id, task.title, "missed", f"Not done on {missed:%a %d %b}. Moved to the next day.")
+    await db.flush()
+    return True
+
+
+async def roll_missed_daily_tasks(db: AsyncSession, *, now: datetime | None = None, limit: int = 500) -> int:
+    """Without this a missed day would leave a daily task overdue, with no reminder ever again. Commits."""
+    now = ensure_utc(now) or utcnow()
+    late = (
+        await db.execute(
+            select(Task)
+            .where(
+                Task.status == "active",
+                Task.parent_id.is_(None),
+                Task.due_at < now,
+                Task.recurrence["freq"].as_string().in_(recurring.DAILY_FREQS),
+            )
+            .order_by(Task.due_at.asc())
+            .limit(limit)
+        )
+    ).scalars().unique().all()
+    moved = 0
+    for task in late:
+        user = await db.get(User, task.user_id)
+        if user is None or not await _skip_missed_days(db, user, task, now):
+            continue
+        pref = await get_preferences(db, user.id)
+        await recompute_priority(db, user, task, pref=pref, now=now)
+        await reminders.sync_task_reminders(db, task, lead_minutes=pref.reminder_lead_minutes, now=now, tz_name=user.timezone)
+        moved += 1
+    if moved:
+        await db.commit()
+    return moved
 
 
 async def repair_missing_recurrences(db: AsyncSession, *, now: datetime | None = None, limit: int = 50) -> int:
@@ -692,6 +718,7 @@ async def insert_task(
     source: str = "manual",
     ai_meta: dict | None = None,
     recurrence_parent_id: uuid.UUID | None = None,
+    streak_state: dict | None = None,
     now: datetime | None = None,
     commit: bool = True,
     pref: UserPreference | None = None,
@@ -735,6 +762,8 @@ async def insert_task(
         category_source = category_source or "rule"
 
     recurrence_data = normalize_recurrence(recurrence)
+    if parent is None and due_at is None and recurring.is_daily(recurrence_data):
+        due_at = recurring.first_daily_due(recurrence_data, now, user.timezone)  # type: ignore[arg-type]
 
     task = Task(
         user_id=user.id,
@@ -759,6 +788,7 @@ async def insert_task(
         position=position if position is not None else await _next_position(db, user.id, parent_id),
         job_application_id=job_application_id if parent is None else parent.job_application_id,
         recurrence_parent_id=recurrence_parent_id,
+        streak_state=streak_state,
         source=source,
         ai_meta=ai_meta,
     )
@@ -907,6 +937,10 @@ async def update_task(db: AsyncSession, user: User, task: Task, data: TaskUpdate
         if rec != task.recurrence:
             task.recurrence = rec
             changes.append("recurrence")
+            resync_reminders = True
+            if task.due_at is None and task.parent_id is None and recurring.is_daily(rec):
+                task.due_at = recurring.first_daily_due(rec, now, user.timezone)  # type: ignore[arg-type]
+                changes.append("due date")
 
     if "tags" in fields and data.tags is not None:
         tag_objs = await get_or_create_tags(db, user.id, data.tags)
@@ -992,6 +1026,7 @@ async def _transition_status(db: AsyncSession, user: User, task: Task, target: s
     if target == "completed":
         if task.status == "completed":
             return False
+        await _skip_missed_days(db, user, task, now)
         task.status = "completed"
         task.completed_at = now
         task.archived_at = None
@@ -1010,6 +1045,8 @@ async def _transition_status(db: AsyncSession, user: User, task: Task, target: s
         task.completed_at = None
         task.archived_at = None
         await db.flush()
+        if previous == "completed" and task.recurrence and task.parent_id is None:
+            await _undo_next_occurrence(db, user, task)
         await log_activity(db, user.id, task.id, task.title, "restored", "Restored to active tasks." if previous == "completed" else "Unarchived to active tasks.")
         await recompute_priority(db, user, task, pref=pref, categories=categories, history=history, now=now)
         await reminders.sync_task_reminders(db, task, lead_minutes=pref.reminder_lead_minutes, now=now, tz_name=user.timezone)

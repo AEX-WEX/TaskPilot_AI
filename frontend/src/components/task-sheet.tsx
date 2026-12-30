@@ -16,6 +16,7 @@ import {
   Clock,
   Copy,
   FileText,
+  Flame,
   History,
   Layers,
   Link2,
@@ -35,6 +36,7 @@ import { useCategories, useRefreshTasks, useTask, useTaskAction } from "@/lib/ho
 import type { PriorityFactor, Task } from "@/lib/types";
 import {
   cn,
+  doneMessage,
   formatBytes,
   formatDue,
   formatDueShort,
@@ -182,7 +184,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
 
   // ---- Task mutations ----------------------------------------------------------
   const trashed = useTrashedToast();
-  const complete = useTaskAction(() => api.post<Task>(`/tasks/${taskId}/complete`), { success: "Task completed." });
+  const complete = useTaskAction(() => api.post<Task>(`/tasks/${taskId}/complete`), { success: doneMessage });
   const restore = useTaskAction(() => api.post<Task>(`/tasks/${taskId}/restore`), { success: "Task restored." });
   const archive = useTaskAction(() => api.post<Task>(`/tasks/${taskId}/archive`), { success: "Task archived." });
   const unarchive = useTaskAction(() => api.post<Task>(`/tasks/${taskId}/unarchive`), { success: "Task moved back to open." });
@@ -284,6 +286,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
   const categoryValue = task.category?.id ?? "";
   const recurrence = task.recurrence;
   const recFreq = recurrence?.freq ?? "none";
+  const isDaily = recFreq === "daily" || recFreq === "weekdays";
 
   function commitTags(nextText = tagsText) {
     const next = Array.from(
@@ -401,96 +404,41 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
           <span className="mono">Updated {relativeTime(task.updated_at)}</span>
         </div>
 
-        {/* AI priority explanation */}
-        <section className="mt-4 rounded-2xl border border-line bg-surface-2/50 p-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-surface text-ink-2 [&_svg]:h-3.5 [&_svg]:w-3.5">
-                {task.priority_source === "ai" ? <Brain /> : <Layers />}
-              </span>
-              <div>
-                <div className="text-[12.5px] font-semibold text-ink">Why this priority?</div>
-                <div className="text-[11px] text-muted">
-                  {task.priority_override
-                    ? "You set this manually — TaskPilot won't change it."
-                    : task.priority_source === "ai"
-                      ? "AI suggestion + rule score (hybrid engine)."
-                      : "Computed by the rule engine from real task signals."}
-                </div>
-              </div>
-            </div>
-            <div className="text-right">
-              <div className={cn("mono text-[12px] font-semibold", meta.color)}>
-                {meta.code} · {meta.label}
-              </div>
-              {task.priority_score !== null ? <div className="mono text-[10.5px] text-muted">score {Math.round(task.priority_score)}</div> : null}
-            </div>
-          </div>
-
-          {task.priority_explanation ? <p className="mt-2.5 text-[12.5px] leading-relaxed text-ink-2">{task.priority_explanation}</p> : null}
-
-          {Array.isArray(task.priority_factors) && task.priority_factors.length > 0 ? (
-            <ul className="mt-2 divide-y divide-line/70 border-t border-line/70 pt-1">
-              {task.priority_factors.slice(0, 8).map((f, i) => (
-                <FactorRow key={i} f={f} index={i} />
-              ))}
-            </ul>
+        {/* Priority */}
+        <div role="group" aria-label="Priority" className="mt-4 flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 text-[11px] font-medium text-muted">Priority</span>
+          {PRIORITIES.map((p, i) => (
+            <button
+              key={p.code}
+              type="button"
+              aria-pressed={task.priority === i}
+              disabled={overridePriority.isPending}
+              onClick={() => {
+                if (task.priority === i && task.priority_override) return;
+                overridePriority.mutate(i);
+              }}
+              title={p.description}
+              className={cn(
+                "mono inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-all disabled:opacity-60",
+                task.priority === i && task.priority_override
+                  ? cn("ring-2 ring-orange/30", p.bg)
+                  : task.priority === i
+                    ? "border-line-strong bg-surface text-ink"
+                    : "border-line bg-surface/60 text-muted hover:border-line-strong hover:text-ink",
+              )}
+            >
+              {p.code}
+              <span className="font-sans">{p.label}</span>
+            </button>
+          ))}
+          {task.priority_override ? (
+            <Tip label="Discard your manual override and let the engine decide again">
+              <Button size="xs" variant="ghost" onClick={() => resetPriority.mutate(undefined as never)} loading={resetPriority.isPending}>
+                <RotateCcw className="h-3 w-3" /> Return to engine
+              </Button>
+            </Tip>
           ) : null}
-
-          {task.ai_suggested_priority !== null && task.ai_suggested_priority !== undefined ? (
-            <div className="mt-3 flex flex-wrap items-start justify-between gap-2 rounded-xl border border-aster/20 bg-aster-soft/50 px-3 py-2.5">
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-aster">
-                  <Sparkles className="h-3.5 w-3.5" />
-                  AI suggestion · {engineMeta?.code} {engineMeta?.label}
-                  {task.ai_suggested_priority === task.priority && !task.priority_override ? <span className="font-normal opacity-80">(already applied)</span> : null}
-                </div>
-                {task.ai_priority_reason ? <p className="mt-1 text-[12px] leading-snug text-ink-2">{task.ai_priority_reason}</p> : null}
-                {task.ai_suggested_priority !== task.priority || task.priority_override ? (
-                  <div className="mt-2 flex flex-wrap gap-1.5">
-                    <Button size="xs" variant="outline" onClick={() => overridePriority.mutate(task.ai_suggested_priority as number)} loading={overridePriority.isPending}>
-                      Accept AI suggestion
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-
-          <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-line/70 pt-3">
-            <span className="mr-1 text-[11px] font-medium text-muted">Set manually:</span>
-            {PRIORITIES.map((p, i) => (
-              <button
-                key={p.code}
-                type="button"
-                disabled={overridePriority.isPending}
-                onClick={() => {
-                  if (task.priority === i && task.priority_override) return;
-                  overridePriority.mutate(i);
-                }}
-                title={p.description}
-                className={cn(
-                  "mono inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-all disabled:opacity-60",
-                  task.priority === i && task.priority_override
-                    ? cn("ring-2 ring-orange/30", p.bg)
-                    : task.priority === i
-                      ? "border-line-strong bg-surface text-ink"
-                      : "border-line bg-surface/60 text-muted hover:border-line-strong hover:text-ink",
-                )}
-              >
-                {p.code}
-                <span className="font-sans">{p.label}</span>
-              </button>
-            ))}
-            {task.priority_override ? (
-              <Tip label="Discard your manual override and let the engine decide again">
-                <Button size="xs" variant="ghost" onClick={() => resetPriority.mutate(undefined as never)} loading={resetPriority.isPending}>
-                  <RotateCcw className="h-3 w-3" /> Return to engine
-                </Button>
-              </Tip>
-            ) : null}
-          </div>
-        </section>
+        </div>
 
         {/* Suggested deadline */}
         {task.suggested_due_at && !task.due_at && task.status === "active" ? (
@@ -601,8 +549,17 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
             </Select>
             {recurrence ? (
               <p className="mt-1 flex items-center gap-1 text-[11px] text-muted">
-                <Repeat className="h-3 w-3" /> {FREQ_LABELS[recurrence.freq] ?? recurrence.freq}
-                {recurrence.interval > 1 ? ` · every ${recurrence.interval}` : ""} — the next occurrence is created when you complete this one.
+                <Repeat className="h-3 w-3 shrink-0" /> {FREQ_LABELS[recurrence.freq] ?? recurrence.freq}
+                {recurrence.interval > 1 ? ` · every ${recurrence.interval}` : ""} —{" "}
+                {isDaily ? "you get a reminder at the due time each day. A missed day moves on to the next." : "the next one is created when you complete this one."}
+              </p>
+            ) : null}
+            {recurrence && task.streak ? (
+              <p className="mt-1 flex items-center gap-1 text-[12px] text-ink-2">
+                <Flame className={cn("h-3.5 w-3.5", task.streak.current ? "text-orange" : "text-muted")} />
+                <span>
+                  Streak <span className="mono font-semibold text-ink">{task.streak.current}</span> · best <span className="mono font-semibold text-ink">{task.streak.best}</span>
+                </span>
               </p>
             ) : null}
           </div>
@@ -921,6 +878,64 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
           ) : (
             <p className="text-[12.5px] text-muted">No activity recorded yet.</p>
           )}
+        </section>
+
+        {/* AI priority explanation */}
+        <section className="mt-6 rounded-2xl border border-line bg-surface-2/50 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-surface text-ink-2 [&_svg]:h-3.5 [&_svg]:w-3.5">
+                {task.priority_source === "ai" ? <Brain /> : <Layers />}
+              </span>
+              <div>
+                <div className="text-[12.5px] font-semibold text-ink">Why this priority?</div>
+                <div className="text-[11px] text-muted">
+                  {task.priority_override
+                    ? "You set this manually — TaskPilot won't change it."
+                    : task.priority_source === "ai"
+                      ? "AI suggestion + rule score (hybrid engine)."
+                      : "Computed by the rule engine from real task signals."}
+                </div>
+              </div>
+            </div>
+            <div className="text-right">
+              <div className={cn("mono text-[12px] font-semibold", meta.color)}>
+                {meta.code} · {meta.label}
+              </div>
+              {task.priority_score !== null ? <div className="mono text-[10.5px] text-muted">score {Math.round(task.priority_score)}</div> : null}
+            </div>
+          </div>
+
+          {task.priority_explanation ? <p className="mt-2.5 text-[12.5px] leading-relaxed text-ink-2">{task.priority_explanation}</p> : null}
+
+          {Array.isArray(task.priority_factors) && task.priority_factors.length > 0 ? (
+            <ul className="mt-2 divide-y divide-line/70 border-t border-line/70 pt-1">
+              {task.priority_factors.slice(0, 8).map((f, i) => (
+                <FactorRow key={i} f={f} index={i} />
+              ))}
+            </ul>
+          ) : null}
+
+          {task.ai_suggested_priority !== null && task.ai_suggested_priority !== undefined ? (
+            <div className="mt-3 flex flex-wrap items-start justify-between gap-2 rounded-xl border border-aster/20 bg-aster-soft/50 px-3 py-2.5">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-aster">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  AI suggestion · {engineMeta?.code} {engineMeta?.label}
+                  {task.ai_suggested_priority === task.priority && !task.priority_override ? <span className="font-normal opacity-80">(already applied)</span> : null}
+                </div>
+                {task.ai_priority_reason ? <p className="mt-1 text-[12px] leading-snug text-ink-2">{task.ai_priority_reason}</p> : null}
+                {task.ai_suggested_priority !== task.priority || task.priority_override ? (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    <Button size="xs" variant="outline" onClick={() => overridePriority.mutate(task.ai_suggested_priority as number)} loading={overridePriority.isPending}>
+                      Accept AI suggestion
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
         </section>
 
         {/* Footer meta */}

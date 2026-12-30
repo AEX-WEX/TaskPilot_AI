@@ -236,6 +236,7 @@ class TaskOut(BaseModel):
     due_at: datetime | None = None
     estimate_minutes: int | None = None
     recurrence: dict[str, Any] | None = None
+    streak: dict[str, int] | None = None  # {"current", "best"}, repeating tasks only
     category: CategoryOut | None = None
     category_source: str = "default"
     category_override: bool = False

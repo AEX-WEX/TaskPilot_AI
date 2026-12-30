@@ -18,6 +18,7 @@ from app.models.user import User, UserPreference
 from app.schemas.settings import PreferencesOut
 from app.services import tasks as task_service
 from app.services.auth import get_preferences
+from app.services.recurrence import clean_streak_state
 from app.services.taxonomy import seed_categories, slugify
 
 EXPORT_VERSION = 1
@@ -65,6 +66,7 @@ async def export_user_data(db: AsyncSession, user: User) -> dict:
             "suggested_due_reason": t.suggested_due_reason,
             "estimate_minutes": t.estimate_minutes,
             "recurrence": t.recurrence,
+            "streak_state": t.streak_state,
             "tags": [tg.name for tg in (t.tags or [])],
             "position": t.position,
             "source": t.source,
@@ -329,6 +331,7 @@ async def import_user_data(db: AsyncSession, user: User, data: dict, *, mode: st
             suggested_due_reason=None if parent is not None else f["suggested_due_reason"],
             estimate_minutes=f["estimate_minutes"],
             recurrence=rec,
+            streak_state=clean_streak_state(raw.get("streak_state")) if rec else None,
             parent_id=parent.id if parent is not None else None,
             position=f["position"],
             source=f["source"],

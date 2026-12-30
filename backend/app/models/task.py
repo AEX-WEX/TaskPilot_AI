@@ -81,6 +81,8 @@ class Task(Base, UUIDPk, TimestampMixin, TrashMixin):
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     estimate_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     recurrence: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
+    # Streak before this occurrence, see app.services.recurrence.
+    streak_state: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
 
     parent_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("tasks.id", ondelete="CASCADE"), nullable=True, index=True

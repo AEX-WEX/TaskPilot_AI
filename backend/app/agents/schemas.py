@@ -92,7 +92,9 @@ class PlanAction(BaseModel):
     category_slug: str | None = Field(default=None, description="Category slug from the user's categories.")
     tags: list[str] = Field(default_factory=list)
     subtasks: list[str] = Field(default_factory=list, description="Subtask titles for create_subtasks.")
-    recurrence_freq: RecurrenceFreq | None = Field(default=None, description="Only if a new task repeats.")
+    recurrence_freq: RecurrenceFreq | Literal["none"] | None = Field(
+        default=None, description="create_task or update_task: how often the task repeats. 'none' stops an existing task from repeating."
+    )
     after_action: int | None = Field(default=None, description="create_task only: zero-based index of an earlier create_task that must be done first.")
     reason: str | None = Field(default=None, description="Why this action helps, one short sentence.")
 

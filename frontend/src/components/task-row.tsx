@@ -9,12 +9,14 @@ import {
   Brain,
   Check,
   Copy,
+  Flame,
   GripVertical,
   Link2,
   MessageSquareText,
   MoreHorizontal,
   Paperclip,
   PencilLine,
+  Repeat,
   RotateCcw,
   Trash2,
   Undo2,
@@ -23,7 +25,7 @@ import type { Task } from "@/lib/types";
 import { api } from "@/lib/api";
 import { useTaskAction } from "@/lib/hooks";
 import { useTrashedToast } from "@/lib/trash";
-import { cn, formatDue, priorityMeta } from "@/lib/utils";
+import { cn, doneMessage, formatDue, FREQ_LABELS, priorityMeta } from "@/lib/utils";
 import { Badge, Button, PriorityTicks } from "@/components/ui";
 import { Menu, Tip } from "@/components/ui/overlays";
 import { SelectBox } from "@/components/selection";
@@ -86,7 +88,7 @@ export function TaskRow({
   const completed = task.status === "completed";
   const archived = task.status === "archived";
 
-  const complete = useTaskAction(() => api.post<Task>(`/tasks/${task.id}/complete`), { success: "Task completed." });
+  const complete = useTaskAction(() => api.post<Task>(`/tasks/${task.id}/complete`), { success: doneMessage });
   const restore = useTaskAction(() => api.post<Task>(`/tasks/${task.id}/restore`), { success: "Task restored." });
   const archive = useTaskAction(() => api.post<Task>(`/tasks/${task.id}/archive`), { success: "Task archived." });
   const unarchive = useTaskAction(() => api.post<Task>(`/tasks/${task.id}/unarchive`), { success: "Task moved back to open." });
@@ -187,6 +189,18 @@ export function TaskRow({
                   </span>
                 ) : null}
                 <DueChip task={task} />
+                {task.recurrence ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-muted">
+                    <Repeat className="h-3 w-3" /> {FREQ_LABELS[task.recurrence.freq] ?? "Repeats"}
+                  </span>
+                ) : null}
+                {task.streak?.current ? (
+                  <Tip label={`Done ${task.streak.current} in a row. Best: ${task.streak.best}`}>
+                    <span aria-label={`Streak ${task.streak.current}`} className="mono inline-flex items-center gap-0.5 text-[11.5px] font-semibold text-orange">
+                      <Flame className="h-3.5 w-3.5" /> {task.streak.current}
+                    </span>
+                  </Tip>
+                ) : null}
                 {task.tags.slice(0, 3).map((t) => (
                   <span key={t.id} className="rounded-md bg-surface-2 px-1.5 py-0.5 text-[11px] text-muted">
                     #{t.name}

@@ -160,6 +160,13 @@ export const FREQ_LABELS: Record<string, string> = {
   yearly: "Every year",
 };
 
+/** Toast after completing a task; repeating ones mention the streak. */
+export function doneMessage(task: Pick<Task, "streak">): string {
+  const n = task.streak?.current ?? 0;
+  if (!n) return "Task completed.";
+  return n === 1 ? "Done. Your streak starts at 1." : `Done. ${n} in a row${n === task.streak?.best ? ", your best yet" : ""}.`;
+}
+
 export const STATUS_LABELS: Record<string, string> = {
   active: "Open",
   completed: "Finished",

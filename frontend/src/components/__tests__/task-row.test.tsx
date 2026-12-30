@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TaskRow } from "@/components/task-row";
+import { doneMessage } from "@/lib/utils";
 import { useUI } from "@/stores/ui";
 import { makeTask } from "@/test/fixtures";
 
@@ -35,6 +36,18 @@ beforeEach(() => {
 });
 
 describe("TaskRow", () => {
+  it("shows the repeat and streak, and hides a streak of zero", () => {
+    const task = makeTask({ recurrence: { freq: "daily", interval: 1 }, streak: { current: 4, best: 9 } });
+    const { unmount } = renderRow(<TaskRow task={task} />);
+    expect(screen.getByText("Every day")).toBeInTheDocument();
+    expect(screen.getByLabelText("Streak 4")).toHaveTextContent("4");
+    unmount();
+    renderRow(<TaskRow task={{ ...task, streak: { current: 0, best: 9 } }} />);
+    expect(screen.queryByLabelText(/Streak/)).toBeNull();
+    expect(doneMessage({ streak: { current: 4, best: 9 } })).toBe("Done. 4 in a row.");
+    expect(doneMessage({ streak: null })).toBe("Task completed.");
+  });
+
   it("renders title, priority, category, tags, due state and AI provenance", () => {
     const task = makeTask({
       id: "task-42",

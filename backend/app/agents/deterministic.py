@@ -363,7 +363,7 @@ def _detect_recurrence(segment: str) -> dict | None:
     low = segment.lower()
     if re.search(r"\bevery weekday\b", low):
         return {"freq": "weekdays", "interval": 1}
-    if re.search(r"\b(?:every day|daily|each day)\b", low):
+    if re.search(r"\b(?:every?\s?day|daily|each day)\b", low):  # also "everyday", "everday"
         return {"freq": "daily", "interval": 1}
     m = re.search(r"\bevery\s+(\d+)\s+days?\b", low)
     if m:
@@ -373,6 +373,11 @@ def _detect_recurrence(segment: str) -> dict | None:
     if re.search(r"\b(?:every month|monthly)\b", low):
         return {"freq": "monthly", "interval": 1}
     return None
+
+
+# "Remind me every day to stretch", "Learn DSA daily": the repeat is stored, so it leaves the title.
+# "Daily" in front stays, as in "Daily standup notes".
+_REPEAT_PHRASE_RE = re.compile(r"\b(?:every?\s?day|each day|every (?:weekday|week|month)|every \d+ days?)\b|\b(?:daily|weekly|monthly)\s*[.!]?\s*$", re.I)
 
 
 def extract_tasks_deterministic(
@@ -390,7 +395,11 @@ def extract_tasks_deterministic(
     for idx, segment in enumerate(segments):
         due = parse_due_expression(segment, now, tz_name)
         tags = _HASHTAG_RE.findall(segment)
-        title = _clean_title(segment, due.phrase)
+        recurrence = _detect_recurrence(segment)
+        wording = re.sub(re.escape(due.phrase), " ", segment, count=1, flags=re.I) if due.phrase else segment
+        if recurrence:
+            wording = " ".join(_REPEAT_PHRASE_RE.sub(" ", wording).split()) or wording
+        title = _clean_title(wording, "")
         title = _HASHTAG_RE.sub("", title)
         title = re.sub(r"\s+", " ", title).strip()
         if not title:
@@ -400,7 +409,6 @@ def extract_tasks_deterministic(
         if idx > 0 and re.search(r"\b(follow[\s-]?up|follow up with|check in with|chase|ping)\b", segment, re.I):
             depends_on_index = idx - 1
         estimate = _parse_estimate(segment)
-        recurrence = _detect_recurrence(segment)
         due_at = due.due_at
         if due.kind == "after" and due.delta is not None:
             # Anchor "after N days" to the predecessor's due date when there is one in the future.

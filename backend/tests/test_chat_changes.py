@@ -161,6 +161,19 @@ async def test_order_and_repeats_survive_approval(client, model):
     assert [d["title"] for d in follow["depends_on"]] == ["Send resume"] and follow["recurrence"]["freq"] == "weekly"
 
 
+async def test_chat_can_start_and_stop_a_daily_repeat(client, model):
+    await signup(client, rules_only=False)
+    task = (await client.post(f"{API}/tasks", json={"title": "Learn DSA"})).json()["id"]
+    for freq, label in (("daily", "every day"), ("none", "stop repeating")):
+        model.replies = [ChangeRequest(reply="Ok.", actions=[PlanAction(type="update_task", task_id="T1", recurrence_freq=freq)])]
+        body = await _chat(client, "change how often I learn DSA")
+        assert label in body["pending_approval"]["actions"][0]["label"]
+        await _decide(client, body, approved=True)
+        saved = (await client.get(f"{API}/tasks/{task}")).json()
+        assert (saved["recurrence"] or {}).get("freq") == (None if freq == "none" else "daily")
+        assert saved["due_at"]
+
+
 @pytest.mark.parametrize("text,intent", [
     ("can you delete the 30 tasks you created?", "ingest"),
     ("no you created 30 task , you have to create only 1 to fill this for m", "ingest"),

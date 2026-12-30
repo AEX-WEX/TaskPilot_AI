@@ -23,6 +23,7 @@ from app.models.productivity import Notification, Reminder
 from app.models.task import Category, Task
 from app.models.user import User, UserPreference
 from app.services.notifications import create_notification
+from app.services.recurrence import is_daily, streak_view
 
 log = get_logger("reminders")
 
@@ -86,6 +87,10 @@ async def sync_task_reminders(
     due = ensure_utc(task.due_at)
     assert due is not None and now is not None
     due_key = iso(due)
+    overdue_after = timedelta(minutes=15)
+    if is_daily(task.recurrence):
+        # A daily task has a time to do it rather than a deadline: remind then, and once more later.
+        lead_minutes, overdue_after = 0, timedelta(hours=2)
     lead = timedelta(minutes=max(0, int(lead_minutes)))
 
     if due > now:
@@ -101,7 +106,7 @@ async def sync_task_reminders(
             task_id=task.id,
             payload={"title": task.title, "tz": tz_name},
         )
-        overdue_at = due + timedelta(minutes=15)
+        overdue_at = due + overdue_after
     else:
         # Already overdue when scheduled/edited: deliver one catch-up reminder.
         await _add_reminder(
@@ -200,6 +205,10 @@ async def _deliver(db: AsyncSession, reminder: Reminder, now: datetime) -> bool:
             title = f"Overdue: {task.title}"
             body = f"Was due {local_due} and is still open."
             kind = "overdue"
+        if is_daily(task.recurrence):
+            streak = (streak_view(task, tz_name, now) or {}).get("current", 0)
+            title = f"{'Time for' if kind == 'deadline' else 'Still to do'}: {task.title}"
+            body = f"Do it today to keep your streak of {streak}." if streak else "Do it today to start a streak."
         link = f"/today?task={task.id}"
         note = await create_notification(
             db, user_id=reminder.user_id, kind=kind, title=title, body=body, link=link,
@@ -339,7 +348,17 @@ async def run_scheduler_tick(db: AsyncSession, *, now: datetime | None = None, l
     """One idempotent scheduler pass: deliver due reminders, summaries and repair recurring tasks."""
     now = ensure_utc(now) or utcnow()
     assert now is not None
-    stats = {"delivered": 0, "skipped": 0, "suppressed": 0, "summaries": 0, "recurring_spawned": 0, "errors": 0}
+    stats = {"missed_days": 0, "delivered": 0, "skipped": 0, "suppressed": 0, "summaries": 0, "recurring_spawned": 0, "errors": 0}
+
+    # First, so that a reminder for a day that has passed is replaced by today's.
+    try:
+        from app.services import tasks as tasks_service
+
+        stats["missed_days"] = await tasks_service.roll_missed_daily_tasks(db, now=now)
+    except Exception as exc:  # noqa: BLE001
+        await db.rollback()
+        log.warning("missed_days_failed", error=str(exc))
+        stats["errors"] += 1
 
     stmt = (
         select(Reminder)
@@ -374,8 +393,6 @@ async def run_scheduler_tick(db: AsyncSession, *, now: datetime | None = None, l
 
     # Repair path: recurring tasks that completed but somehow have no successor yet.
     try:
-        from app.services import tasks as tasks_service
-
         repaired = await tasks_service.repair_missing_recurrences(db, now=now)
         stats["recurring_spawned"] += repaired
     except Exception as exc:  # noqa: BLE001
