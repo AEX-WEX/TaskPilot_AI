@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from dataclasses import dataclass
 from datetime import timezone
 from typing import Any
 
@@ -11,17 +12,49 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.errors import BadRequestError, NotFoundError
+from app.core.errors import BadRequestError, ConflictError, NotFoundError
 from app.core.logging import get_logger
 from app.core.timeutil import ensure_utc, utcnow
 from app.graphs.task_graph import get_graph
 from app.models.ai import AssistantConversation, AssistantMessage
+from app.models.task import Task
 from app.models.user import User
 from app.schemas.assistant import ConversationOut, MessageOut
 
 log = get_logger("services.assistant")
 
 MAX_HISTORY_TURNS = 8
+
+# Results of one turn. The graph state is checkpointed per conversation, so these are reset on every
+# message; otherwise an old plan, note or provider would show up on later replies.
+_FRESH_TURN: dict[str, Any] = {
+    "context": {}, "answer": "", "answer_meta": {},
+    "plan": None, "approval_decision": None, "execution": [], "response": "", "meta": {},
+}
+
+
+class ReplyStopped(Exception):
+    """The user pressed Stop while the assistant was working."""
+
+
+@dataclass
+class _Run:
+    stopped: bool = False
+    task: asyncio.Task | None = None
+
+
+# Replies in progress, by conversation. In-process: the API runs as a single worker.
+_runs: dict[uuid.UUID, _Run] = {}
+
+
+def stop_reply(conversation_id: uuid.UUID) -> bool:
+    run = _runs.get(conversation_id)
+    if run is None:
+        return False
+    run.stopped = True
+    if run.task is not None:
+        run.task.cancel()
+    return True
 
 
 def _thread_config(conversation_id: uuid.UUID, db: AsyncSession | None = None, user: User | None = None) -> dict:
@@ -190,9 +223,6 @@ def _state_meta(result: dict, extra: dict | None = None) -> dict:
         "source": meta.get("source"),
         "answer_meta": result.get("answer_meta"),
     }
-    created = result.get("created") or []
-    if created:
-        out["created_task_ids"] = [c.get("id") for c in created if c.get("id")]
     if result.get("plan"):
         out["plan"] = result["plan"]
     if result.get("approval_decision") is not None:
@@ -207,25 +237,62 @@ def _state_meta(result: dict, extra: dict | None = None) -> dict:
 async def _run_graph(db: AsyncSession, user: User, conversation: AssistantConversation, payload: dict) -> dict:
     graph = get_graph()
     cfg = _thread_config(conversation.id, db, user)
-    return await asyncio.wait_for(graph.ainvoke(payload, cfg), timeout=float(settings.graph_timeout_seconds))
+    run = _runs[conversation.id]
+    if run.stopped:
+        raise ReplyStopped
+    run.task = asyncio.ensure_future(graph.ainvoke(payload, cfg))
+    try:
+        return await asyncio.wait_for(run.task, timeout=float(settings.graph_timeout_seconds))
+    except asyncio.CancelledError:
+        if run.stopped:
+            raise ReplyStopped from None
+        raise
 
 
-async def send_message(db: AsyncSession, user: User, conv: AssistantConversation, content: str, timezone: str | None = None) -> dict:
+async def send_message(
+    db: AsyncSession, user: User, conv: AssistantConversation, content: str, timezone: str | None = None,
+    task_ids: list[uuid.UUID] | None = None,
+) -> dict:
+    conv_id = conv.id
+    if conv_id in _runs:
+        raise ConflictError("I'm still working on your last message. Wait for it or press Stop.", code="reply_in_progress")
+    _runs[conv_id] = _Run()
+    try:
+        return await _send_message(db, user, conv, content, timezone, task_ids or [])
+    finally:
+        _runs.pop(conv_id, None)
+
+
+def _history_text(message: AssistantMessage) -> str:
+    """What the model sees of an earlier message, including the changes it proposed."""
+    proposal = (message.meta or {}).get("pending_approval") or {}
+    labels = [str(a.get("label")) for a in proposal.get("actions") or []]
+    return f"{message.content}\n\nProposed changes:\n- " + "\n- ".join(labels) if labels else message.content
+
+
+async def _send_message(
+    db: AsyncSession, user: User, conv: AssistantConversation, content: str, timezone: str | None, task_ids: list[uuid.UUID],
+) -> dict:
     text = " ".join((content or "").split()) if len(content or "") < 200 else (content or "").strip()
     if not text:
         raise BadRequestError("Message cannot be empty.")
     pending = await pending_approval_for(conv.id)
-    if pending is not None:
-        raise BadRequestError(
-            "This conversation is waiting for your approval. Approve or reject the pending plan first.",
-            code="approval_pending",
-        )
+
+    attached = []
+    if task_ids:
+        stmt = select(Task.id, Task.title).where(Task.user_id == user.id, Task.parent_id.is_(None), Task.id.in_(task_ids))
+        attached = [{"id": str(i), "title": title} for i, title in (await db.execute(stmt)).all()]
+        if not attached:
+            raise BadRequestError("The attached tasks no longer exist.", code="tasks_missing")
 
     history_rows = sorted(list(conv.messages or []), key=lambda m: ensure_utc(m.created_at))
-    history = [{"role": m.role, "content": m.content} for m in history_rows if m.role in ("user", "assistant")][-MAX_HISTORY_TURNS:]
+    history = [{"role": m.role, "content": _history_text(m)} for m in history_rows if m.role in ("user", "assistant")][-MAX_HISTORY_TURNS:]
     first_user_message = not any(m.role == "user" for m in history_rows)
 
-    user_msg = AssistantMessage(conversation_id=conv.id, user_id=user.id, role="user", content=content.strip()[:6000])
+    user_msg = AssistantMessage(
+        conversation_id=conv.id, user_id=user.id, role="user", content=content.strip()[:6000],
+        meta={"attached_tasks": attached} if attached else None,
+    )
     db.add(user_msg)
     if first_user_message and conv.title in ("New conversation", "", None):
         conv.title = (" ".join(content.split())[:70] + ("…" if len(content) > 70 else ""))[:200]
@@ -237,10 +304,15 @@ async def send_message(db: AsyncSession, user: User, conv: AssistantConversation
 
     tz = timezone or user.timezone or "UTC"
     state_in = {
+        **_FRESH_TURN, "selected_task_ids": [t["id"] for t in attached],
         "message": content.strip(), "timezone": tz, "now": now.isoformat(), "history": history[-6:],
     }
     try:
         result = await _run_graph(db, user, conv, state_in)
+    except ReplyStopped:
+        await _safe_rollback(db)
+        conv = await db.get(AssistantConversation, conv_id) or conv
+        result = {"response": "Stopped before I finished.", "meta": {"provider": "rules"}, "intent": "chat"}
     except asyncio.TimeoutError:
         log.warning("assistant_graph_timeout", conversation_id=str(conv_id))
         await _safe_rollback(db)
@@ -264,18 +336,15 @@ async def send_message(db: AsyncSession, user: User, conv: AssistantConversation
 
     interrupt_payload = _extract_intr(result)
     if interrupt_payload is not None:
-        plan = result.get("plan") or {}
-        assistant_text = (
-            f"**{plan.get('title') or interrupt_payload.get('title') or 'Approval needed'}**\n\n"
-            f"{plan.get('summary') or ''}\n\n"
-            f"This plan has {len(interrupt_payload.get('actions') or [])} proposed action(s). "
-            "Review them below and approve or reject — nothing changes until you approve."
-        ).strip()
+        assistant_text = f"{interrupt_payload.get('summary') or ''}\n\nNothing changes until you approve.".strip()
     else:
         assistant_text = (result.get("response") or result.get("answer") or "Done.").strip()
     meta = _state_meta(result)
     if interrupt_payload is not None:
         meta["pending_approval"] = interrupt_payload
+    if pending is not None:
+        # A new message replaces the proposal that was waiting, which is how the user corrects it.
+        meta["notes"] = ["The earlier proposal was dropped.", *meta["notes"]]
 
     assistant_msg = AssistantMessage(
         conversation_id=conv.id, user_id=user.id, role="assistant", content=assistant_text, meta=meta,

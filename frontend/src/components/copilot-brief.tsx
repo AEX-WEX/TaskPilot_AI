@@ -1,9 +1,9 @@
 "use client";
 
 import * as React from "react";
-import { useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, ListChecks, RefreshCw, Sparkles } from "lucide-react";
+import { useChatActions } from "@/lib/chat";
 import type { Dashboard } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Badge, Button } from "@/components/ui";
@@ -15,7 +15,7 @@ const TONE_STYLES: Record<string, { bar: string; chip: string; label: string }> 
 };
 
 export function CopilotBrief({ brief, loading }: { brief?: Dashboard["copilot_brief"]; loading?: boolean }) {
-  const router = useRouter();
+  const { ask } = useChatActions();
   const qc = useQueryClient();
   const [refreshing, setRefreshing] = React.useState(false);
   const tone = TONE_STYLES[brief?.tone ?? "clear"] ?? TONE_STYLES.clear;
@@ -84,10 +84,10 @@ export function CopilotBrief({ brief, loading }: { brief?: Dashboard["copilot_br
       ) : null}
 
       <div className="mt-5 flex flex-wrap items-center gap-2">
-        <Button variant="signal" size="sm" onClick={() => router.push("/assistant?prompt=" + encodeURIComponent("Plan the rest of my day"))}>
+        <Button variant="signal" size="sm" onClick={() => ask("Plan the rest of my day")}>
           <ListChecks className="h-3.5 w-3.5" /> Plan my day
         </Button>
-        <Button variant="outline" size="sm" onClick={() => router.push("/assistant?prompt=" + encodeURIComponent("What should I focus on right now?"))}>
+        <Button variant="outline" size="sm" onClick={() => ask("What should I focus on right now?")}>
           What should I focus on? <ArrowRight className="h-3.5 w-3.5" />
         </Button>
         <span className="mono ml-auto hidden text-[10.5px] uppercase tracking-[0.12em] text-muted sm:inline">

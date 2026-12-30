@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 
@@ -56,6 +57,7 @@ async def test_ai_settings_defaults_and_updates(client, user, fake_health):
     default = res.json()
     assert default == {
         "mode": "local_only",
+        "active_model": None,  # the signup helper switches Ollama off
         "local_model": "qwen3:4b",
         "temperature": 0.2,
         "timeout_seconds": 45,
@@ -127,7 +129,7 @@ async def test_provider_overview_upsert_masking_and_reset(client, user, fake_hea
     listing = await client.get(f"{API}/ai/providers")
     assert listing.status_code == 200, listing.text
     by_name = {p["provider"]: p for p in listing.json()}
-    assert list(by_name) == ["ollama", "openai", "gemini", "anthropic", "groq", "openrouter", "custom"]
+    assert list(by_name) == ["ollama", "openai", "gemini", "anthropic", "groq", "openrouter", "nvidia", "custom"]
     assert by_name["ollama"]["is_local"] is True and by_name["ollama"]["requires_api_key"] is False
     # Reachable through the (faked) health check and in the local chain.
     assert by_name["ollama"]["enabled"] is True
@@ -135,7 +137,7 @@ async def test_provider_overview_upsert_masking_and_reset(client, user, fake_hea
     assert by_name["ollama"]["in_active_chain"] is True
     assert by_name["ollama"]["suggested_model"] == "qwen3:4b"
 
-    for name in ("openai", "gemini", "anthropic", "groq", "openrouter", "custom"):
+    for name in ("openai", "gemini", "anthropic", "groq", "openrouter", "nvidia", "custom"):
         p = by_name[name]
         assert p["enabled"] is False and p["configured"] is False and p["has_api_key"] is False
         assert p["in_active_chain"] is False
@@ -512,6 +514,63 @@ async def test_circuit_breaker_skips_open_provider_and_recovers(client, user, fa
     assert llm_router.breakers.snapshot(key)["state"] == "closed" and llm_router.breakers.snapshot(key)["failures"] == 0
     usage = (await client.get(f"{API}/ai/usage")).json()
     assert usage["successful_calls"] == 1 and usage["circuit_states"]["ollama"]["state"] == "closed"
+
+
+async def test_nvidia_is_asked_first_and_a_slow_reply_falls_back_to_local(client, user, fake_health, monkeypatch):
+    from app.llm_providers.base import LLMResult, ProviderError
+    from app.llm_providers.providers import ChatModelProvider
+    from app.llm_providers.router import router as llm_router
+
+    await client.put(f"{API}/ai/providers/ollama", json={"enabled": True})
+    saved = (await client.put(f"{API}/ai/providers/nvidia", json={"enabled": True, "api_key": SECRET_KEY})).json()
+    assert saved["base_url"] == "https://integrate.api.nvidia.com/v1" and SECRET_KEY not in str(saved)
+    assert (await client.get(f"{API}/ai/settings")).json()["active_model"] == "qwen3:4b"  # not used without consent
+    on = (await client.patch(f"{API}/ai/settings", json={"mode": "cloud_preferred", "cloud_consent": True})).json()
+    assert on["active_model"] == saved["model"]
+    calls: list[str] = []
+
+    async def fake(self, messages, **kwargs):
+        calls.append(self.cfg.provider)
+        if self.cfg.provider == "nvidia":
+            raise ProviderError("The provider timed out.", kind="timeout", retryable=True, provider="nvidia")
+        return LLMResult(text="hi", provider="ollama", model=self.cfg.model)
+
+    monkeypatch.setattr(ChatModelProvider, "complete", fake)
+    db, u = await _load_user(user["user"]["id"])
+    try:
+        res = await llm_router.complete(db, u, messages=[{"role": "user", "content": "hi"}], task_type="chat")
+    finally:
+        await db.close()
+    assert calls == ["nvidia", "ollama"] and res.fallback_used
+
+
+async def test_slow_local_model_is_not_asked_twice(client, user, fake_health, monkeypatch):
+    from app.llm_providers.base import ProviderChainError, ProviderError
+    from app.llm_providers.providers import ChatModelProvider
+    from app.llm_providers.router import router as llm_router
+
+    await client.put(f"{API}/ai/providers/ollama", json={"enabled": True})
+    calls: list[str] = []
+
+    async def too_slow(self, messages, **kwargs):
+        calls.append(self.cfg.provider)
+        raise ProviderError("The provider timed out.", kind="timeout", retryable=True, provider="ollama")
+
+    monkeypatch.setattr(ChatModelProvider, "complete", too_slow)
+    db, u = await _load_user(user["user"]["id"])
+    try:
+        with pytest.raises(ProviderChainError):
+            await llm_router.complete(db, u, messages=[{"role": "user", "content": "hi"}], task_type="slow")
+    finally:
+        await db.close()
+    assert calls == ["ollama"]
+
+
+def test_plan_prompt_spells_out_weekdays_in_local_time():
+    from app.agents.prompts import upcoming_dates
+
+    text = upcoming_dates(datetime(2026, 12, 30, 20, 0, tzinfo=timezone.utc), "Asia/Kolkata")  # already the 31st there
+    assert "Friday = 2027-01-01" in text and "2027-01-01T17:00:00+05:30" in text
 
 
 async def test_retryable_errors_exhaust_attempts_then_try_next_provider(client, user, fake_health, monkeypatch):

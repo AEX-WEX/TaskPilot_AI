@@ -133,7 +133,7 @@ class ChatModelProvider(BaseLLMProvider):
             except Exception:
                 return ChatOllama(**kwargs)
 
-        if cfg.provider in {"openai", "groq", "openrouter", "custom"}:
+        if cfg.provider in {"openai", "groq", "openrouter", "nvidia", "custom"}:
             from langchain_openai import ChatOpenAI
 
             if not cfg.model:
@@ -142,6 +142,9 @@ class ChatModelProvider(BaseLLMProvider):
             headers: dict[str, str] = {}
             if cfg.provider == "openrouter":
                 headers = {"HTTP-Referer": "http://localhost:3000", "X-Title": "TaskPilot AI"}
+            if cfg.provider == "nvidia":
+                # Its models think before answering and that counts towards the limit, so leave room for the answer.
+                max_tokens = max(max_tokens, 4096)
             return ChatOpenAI(
                 model=cfg.model,
                 api_key=cfg.api_key or "not-needed",
@@ -299,7 +302,7 @@ class ChatModelProvider(BaseLLMProvider):
 
     # ------------------------------------------------------------------ health & models
     def _cloud_ready_error(self) -> HealthResult | None:
-        info_requires_key = self.cfg.provider in {"openai", "gemini", "anthropic", "groq", "openrouter"}
+        info_requires_key = self.cfg.provider in {"openai", "gemini", "anthropic", "groq", "openrouter", "nvidia"}
         if info_requires_key and not self.cfg.api_key:
             return HealthResult(ok=False, status="unconfigured", detail="Add an API key to use this provider.")
         if self.cfg.provider == "custom" and not self.cfg.base_url:
@@ -330,7 +333,7 @@ class ChatModelProvider(BaseLLMProvider):
                 if ready_err:
                     return ready_err
 
-                if cfg.provider in {"openai", "groq", "openrouter", "custom"}:
+                if cfg.provider in {"openai", "groq", "openrouter", "nvidia", "custom"}:
                     base = (cfg.base_url or "").rstrip("/")
                     headers = {"Authorization": f"Bearer {cfg.api_key}"} if cfg.api_key else {}
                     resp = await client.get(f"{base}/models", headers=headers)

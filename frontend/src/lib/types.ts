@@ -285,6 +285,7 @@ export interface CaptureOut {
 
 export interface AISettings {
   mode: "local_only" | "cloud_preferred" | "local_preferred";
+  active_model?: string | null;
   local_model: string;
   temperature: number;
   timeout_seconds: number;

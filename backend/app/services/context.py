@@ -55,23 +55,24 @@ async def build_context(
     query: str | None = None,
     include_apps: bool = True,
     max_per_bucket: int = 8,
+    only_task_ids: list[str] | None = None,
 ) -> dict:
-    """Build a compact, deterministic snapshot of the user's task data."""
+    """Build a compact, deterministic snapshot of the user's task data.
+
+    With ``only_task_ids`` every list and count covers just those tasks.
+    """
     now = ensure_utc(now) or utcnow()
     assert now is not None
     tz_name = user.timezone or "UTC"
     start, end = day_bounds_utc(tz_name, now)
     prefs = await get_preferences(db, user.id)
 
+    stmt = select(Task).where(Task.user_id == user.id, Task.parent_id.is_(None))
+    if only_task_ids:
+        stmt = stmt.where(Task.id.in_([uuid.UUID(i) for i in only_task_ids]))
+        max_per_bucket = len(only_task_ids)
     rows = list(
-        (
-            await db.execute(
-                select(Task)
-                .where(Task.user_id == user.id, Task.parent_id.is_(None))
-                .order_by(Task.position.asc(), Task.created_at.asc())
-                .limit(1500)
-            )
-        ).unique().scalars().all()
+        (await db.execute(stmt.order_by(Task.position.asc(), Task.created_at.asc()).limit(1500))).unique().scalars().all()
     )
     active = [t for t in rows if t.status == "active"]
     overdue = [t for t in active if t.due_at is not None and ensure_utc(t.due_at) < now]
@@ -118,7 +119,7 @@ async def build_context(
             "overdue": [_task_brief(t, tz_name, now) for t in overdue[:max_per_bucket]],
             "due_today": [_task_brief(t, tz_name, now) for t in due_today[:max_per_bucket]],
             "high_priority": [_task_brief(t, tz_name, now) for t in high[:max_per_bucket]],
-            "top_ranked": [_task_brief(t, tz_name, now) for t in top_ranked[:10]],
+            "top_ranked": [_task_brief(t, tz_name, now) for t in top_ranked[:max(10, max_per_bucket)]],
             "upcoming": [_task_brief(t, tz_name, now) for t in upcoming[:max_per_bucket]],
             "inbox": [_task_brief(t, tz_name, now) for t in inbox[:max_per_bucket]],
             "recently_completed": [_task_brief(t, tz_name, now) for t in recent_completed[:5]],
@@ -127,7 +128,14 @@ async def build_context(
             ][:max_per_bucket],
         },
     }
-    if query:
+    if only_task_ids:
+        # First in the dict so it survives when the prompt is cut to length.
+        context = {
+            "selection_note": "The user selected these tasks. Words like 'these' or 'them' mean this selection, and every list and count below covers only it.",
+            "selected_tasks": [_task_brief(t, tz_name, now) for t in rows],
+            **context,
+        }
+    elif query:
         context["search_matches"] = await semantic_search(db, user.id, query, limit=6)
     if include_apps:
         apps = list(

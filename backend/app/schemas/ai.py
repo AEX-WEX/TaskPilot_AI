@@ -8,6 +8,8 @@ from pydantic import BaseModel, Field
 
 class AISettingsOut(BaseModel):
     mode: str = "local_only"
+    # The model asked first with the current settings.
+    active_model: str | None = None
     local_model: str = "qwen3:4b"
     temperature: float = 0.2
     timeout_seconds: int = 45

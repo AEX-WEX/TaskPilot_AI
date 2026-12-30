@@ -33,6 +33,8 @@ class MessageOut(BaseModel):
 class MessageSendIn(BaseModel):
     content: str = Field(min_length=1, max_length=6000)
     timezone: str | None = None
+    # Tasks the user attached: the question or plan is then only about these.
+    task_ids: list[uuid.UUID] = Field(default_factory=list, max_length=20)
 
 
 class ResumeIn(BaseModel):

@@ -72,6 +72,7 @@ export const RECOMMENDED_MODELS = [
 
 export const SHORTCUTS: { keys: string; label: string }[] = [
   { keys: "Ctrl / ⌘ + K", label: "Open command palette" },
+  { keys: "Ctrl / ⌘ + J", label: "Open or close chat" },
   { keys: "N", label: "New task" },
   { keys: "C", label: "Quick capture (natural language)" },
   { keys: "G then D", label: "Go to Today's Runway" },

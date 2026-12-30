@@ -238,7 +238,9 @@ class LLMRouter:
                 except ProviderError as err:
                     errors.append(err.as_dict())
                     remaining = budget - (time.monotonic() - started_overall)
-                    if attempt < max_attempts and err.retryable and remaining > 2.0:
+                    # A model that ran out of time is slow, not flaky: move on instead of doubling the wait.
+                    too_slow = err.kind == "timeout"
+                    if attempt < max_attempts and err.retryable and not too_slow and remaining > 2.0:
                         delay = min(2.0, 0.35 * (2 ** (attempt - 1))) + random.uniform(0, 0.15)
                         log.info("llm_retry", provider=cfg.provider, kind=err.kind, attempt=attempt, delay=round(delay, 2))
                         await asyncio.sleep(delay)

@@ -4,8 +4,7 @@ Stateful graph with checkpoints, bounded loops (single pass, recursion limit enf
 human-approval gate implemented with ``interrupt()``:
 
     intent_recognition
-      ├─ ingest → extract_tasks → classify_tasks → evaluate_priorities → deadline_dependency
-      │            → execute_create_tasks → respond
+      ├─ ingest → propose_changes → human_approval (interrupt) → execute_actions → respond
       ├─ query  → context_retrieval → answer_query → respond
       ├─ plan   → context_retrieval → task_planning → [human_approval] → execute_actions → respond
       ├─ email  → context_retrieval → draft_email → respond
@@ -16,6 +15,7 @@ CRUD never goes through the LLM: the REST endpoints call the task service direct
 from __future__ import annotations
 
 import re
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, TypedDict
 
@@ -24,15 +24,14 @@ from langgraph.types import interrupt
 from sqlalchemy import select
 
 from app.agents import answers, pipeline, prompts
-from app.agents.schemas import PlanAction, PlanProposal
+from app.agents.schemas import ChangeRequest, PlanAction, PlanProposal
 from app.core.logging import get_logger
 from app.core.timeutil import ensure_utc, get_zone, iso
 from app.graphs.checkpointer import get_checkpointer
 from app.llm_providers.base import ProviderChainError
 from app.llm_providers.router import router
-from app.models.task import Category
+from app.models.task import Category, Task
 from app.services import email as email_service
-from app.services import tasks as task_service
 from app.services.context import build_context
 
 log = get_logger("graphs.task")
@@ -44,9 +43,6 @@ class AgentState(TypedDict, total=False):
     now: str
     intent: str
     intent_confidence: float
-    drafts: list[dict[str, Any]]
-    dependency_analysis: dict[str, Any]
-    created: list[dict[str, Any]]
     context: dict[str, Any]
     answer: str
     answer_meta: dict[str, Any]
@@ -56,6 +52,7 @@ class AgentState(TypedDict, total=False):
     response: str
     meta: dict[str, Any]
     history: list[dict[str, Any]]
+    selected_task_ids: list[str]
 
 
 # ---------------------------------------------------------------------------
@@ -93,8 +90,7 @@ def _with_stage(meta: dict | None, stage: str, stage_meta: dict) -> dict:
     meta["errors"] = [*(meta.get("errors") or []), *(stage_meta.get("errors") or [])]
     if stage_meta.get("used_ai"):
         meta["used_ai"] = True
-    if stage == "extract" and stage_meta.get("provider"):
-        meta["provider"] = stage_meta["provider"]
+        meta["provider"] = stage_meta.get("provider") or meta.get("provider")
     if stage_meta.get("model"):
         meta["model"] = stage_meta["model"]
     return meta
@@ -111,106 +107,16 @@ def _fmt_local(value: str | datetime | None, tz_name: str) -> str | None:
 # Nodes: routing
 # ---------------------------------------------------------------------------
 
+SELECTION_CHANGE_RE = re.compile(
+    r"\b(plan|schedul\w*|reschedul\w*|move|postpone|push|delay|set|change|update|mark|complete|finish|close|"
+    r"break|split|prioriti[sz]e|organi[sz]e|order|due|tag|rename)\b",
+    re.I,
+)
+
+
 async def intent_recognition(state: AgentState) -> dict:
     intent, confidence = pipeline.detect_intent(state.get("message", ""))
     return {"intent": intent, "intent_confidence": confidence}
-
-
-def route_intent(state: AgentState) -> str:
-    intent = state.get("intent") or "ingest"
-    return intent if intent in {"ingest", "query", "plan", "email", "chat"} else "ingest"
-
-
-# ---------------------------------------------------------------------------
-# Nodes: ingest branch
-# ---------------------------------------------------------------------------
-
-async def extract_tasks(state: AgentState, config) -> dict:
-    db, user = _ctx(config)
-    now = _now(state)
-    tz = _tz(state, user)
-    cats = await _categories(db, user.id)
-    drafts, stage_meta = await pipeline.extract_drafts(
-        db, user, state["message"], now=now, tz_name=tz, categories=cats,
-    )
-    meta = _with_stage(state.get("meta"), "extract", stage_meta)
-    return {"drafts": drafts, "meta": meta}
-
-
-def route_after_extract(state: AgentState) -> str:
-    return "continue" if state.get("drafts") else "respond"
-
-
-async def classify_tasks(state: AgentState, config) -> dict:
-    db, user = _ctx(config)
-    cats = await _categories(db, user.id)
-    drafts = [dict(d) for d in (state.get("drafts") or [])]
-    stage_meta = await pipeline.classify_drafts(db, user, drafts, categories=cats)
-    meta = _with_stage(state.get("meta"), "classify", stage_meta)
-    return {"drafts": drafts, "meta": meta}
-
-
-async def evaluate_priorities(state: AgentState, config) -> dict:
-    db, user = _ctx(config)
-    cats = await _categories(db, user.id)
-    drafts = [dict(d) for d in (state.get("drafts") or [])]
-    stage_meta = await pipeline.assess_priorities(
-        db, user, drafts, categories=cats, now=_now(state), tz_name=_tz(state, user),
-    )
-    meta = _with_stage(state.get("meta"), "priority", stage_meta)
-    return {"drafts": drafts, "meta": meta}
-
-
-async def deadline_dependency(state: AgentState, config) -> dict:
-    drafts = [dict(d) for d in (state.get("drafts") or [])]
-    deps: list[dict] = []
-    warnings: list[str] = []
-    for i, d in enumerate(drafts):
-        dep = d.get("depends_on_index")
-        if dep is None or not isinstance(dep, int) or not (0 <= dep < len(drafts)):
-            continue
-        deps.append({
-            "task_index": i, "depends_on_index": dep,
-            "title": d["title"], "depends_on_title": drafts[dep]["title"],
-        })
-        due = pipeline._parse_iso(d.get("due_at"))
-        dep_due = pipeline._parse_iso(drafts[dep].get("due_at"))
-        if due is not None and dep_due is not None and due <= dep_due:
-            warnings.append(
-                f"“{d['title']}” is due before “{drafts[dep]['title']}”, which it depends on. "
-                "You may want to move it to after the prerequisite is done."
-            )
-    seen: dict[str, int] = {}
-    for i, d in enumerate(drafts):
-        key = re.sub(r"[^a-z0-9 ]", "", d["title"].lower()).strip()
-        if key and key in seen:
-            warnings.append(f"Task {i + 1} looks similar to task {seen[key] + 1}. Check whether they are duplicates.")
-        else:
-            seen[key] = i
-    analysis = {"dependencies": deps, "warnings": warnings}
-    stage_meta = {
-        "provider": "rules", "used_ai": False, "notes": warnings[:3], "errors": [],
-        "dependency_analysis": analysis,
-    }
-    return {"dependency_analysis": analysis, "meta": _with_stage(state.get("meta"), "deadline_dependency", stage_meta)}
-
-
-async def execute_create_tasks(state: AgentState, config) -> dict:
-    db, user = _ctx(config)
-    now = _now(state)
-    cats = await _categories(db, user.id)
-    drafts = state.get("drafts") or []
-    meta = dict(state.get("meta") or {})
-    ai_used = bool(meta.get("used_ai")) or any(
-        d.get("category_source") == "ai" or d.get("ai_suggested_priority") is not None for d in drafts
-    )
-    source = "ai" if ai_used else "nl"
-    created_tasks = await pipeline.persist_drafts(
-        db, user, drafts, categories=cats, now=now, source=source, meta=meta,
-    )
-    serialized = await task_service.serialize_tasks(db, user.id, created_tasks, now=now)
-    meta["source"] = source
-    return {"created": [s.model_dump(mode="json") for s in serialized], "meta": meta}
 
 
 # ---------------------------------------------------------------------------
@@ -220,7 +126,8 @@ async def execute_create_tasks(state: AgentState, config) -> dict:
 async def context_retrieval(state: AgentState, config) -> dict:
     db, user = _ctx(config)
     context = await build_context(
-        db, user, now=_now(state), query=state.get("message"), include_apps=True,
+        db, user, now=_now(state), query=state.get("message"), include_apps=not state.get("selected_task_ids"),
+        only_task_ids=state.get("selected_task_ids"),
     )
     return {"context": context}
 
@@ -228,7 +135,7 @@ async def context_retrieval(state: AgentState, config) -> dict:
 def route_context(state: AgentState) -> str:
     intent = state.get("intent") or "chat"
     return {
-        "query": "answer_query", "plan": "task_planning", "email": "draft_email", "chat": "chat_respond",
+        "ingest": "propose_changes", "query": "answer_query", "plan": "task_planning", "email": "draft_email", "chat": "chat_respond",
     }.get(intent, "chat_respond")
 
 
@@ -383,6 +290,7 @@ def deterministic_plan(context: dict, now: datetime, tz_name: str) -> PlanPropos
     tasks = context.get("tasks") or {}
     actions: list[PlanAction] = []
     planned_ids: set[str] = set()
+    selected = bool(context.get("selected_tasks"))  # plan everything the user picked
     for t in (tasks.get("with_suggested_due") or [])[:5]:
         if t.get("suggested_due_at") and not t.get("due_at"):
             actions.append(
@@ -398,8 +306,8 @@ def deterministic_plan(context: dict, now: datetime, tz_name: str) -> PlanPropos
     undated = [
         t for t in top
         if not t.get("due_at") and not t.get("suggested_due_at") and t["id"] not in planned_ids
-        and int(t.get("priority", 2)) <= 2
-    ][:3]
+        and (selected or int(t.get("priority", 2)) <= 2)
+    ][: len(top) if selected else 3]
     if undated:
         slots = _next_slots(now, tz_name, len(undated))
         for t, slot in zip(undated, slots):
@@ -560,7 +468,10 @@ async def task_planning(state: AgentState, config) -> dict:
     # Goals the user explicitly names in a planning request ("…to learn LangGraph and apply to three
     # jobs") should become proposed tasks — unless an existing task already covers them. Extraction is
     # deterministic here so planning never depends on a second LLM round-trip for new-task detection.
-    goal_actions = await _plan_goal_actions(db, user, state.get("message", ""), context, plan, now, tz, cats)
+    goal_actions = (
+        [] if state.get("selected_task_ids")
+        else await _plan_goal_actions(db, user, state.get("message", ""), context, plan, now, tz, cats)
+    )
     if goal_actions:
         base_summary = (plan.get("summary") or "").replace(
             "No task changes are proposed — this is a read-only focus order. Nothing will be modified.", ""
@@ -589,6 +500,126 @@ async def task_planning(state: AgentState, config) -> dict:
     for a in plan.get("actions") or []:
         a["label"] = pipeline.plan_action_label(a)
     meta = _with_stage(state.get("meta"), "plan", stage)
+    return {"plan": plan, "meta": meta}
+
+
+# ---------------------------------------------------------------------------
+# Nodes: changes asked for in chat (create, edit, complete, delete)
+# ---------------------------------------------------------------------------
+
+MAX_LISTED_TASKS = 120
+DELETE_TASKS_RE = re.compile(
+    r"\b(delete|remove|trash|erase|get rid of)\b.{0,60}\b(tasks?|these|those|them|duplicates|everything|all)\b", re.I | re.S
+)
+
+
+async def _listed_tasks(db, user, only_ids: list[str] | None, tz: str) -> tuple[str, dict[str, str]]:
+    """Open tasks as short lines, newest first. Short ids (T1, T2…) are cheaper and safer for a model than UUIDs."""
+    stmt = select(Task).where(Task.user_id == user.id, Task.parent_id.is_(None), Task.status == "active")
+    if only_ids:
+        stmt = stmt.where(Task.id.in_([uuid.UUID(i) for i in only_ids]))
+    rows = list((await db.execute(stmt.order_by(Task.created_at.desc()).limit(MAX_LISTED_TASKS + 1))).unique().scalars().all())
+    ids: dict[str, str] = {}
+    lines = [
+        "The user attached exactly these tasks. 'These' or 'them' means this list; do not touch anything else." if only_ids
+        else "The user's open tasks, newest first:"
+    ]
+    for i, t in enumerate(rows[:MAX_LISTED_TASKS], 1):
+        ids[f"T{i}"] = str(t.id)
+        due = _fmt_local(t.due_at, tz)
+        lines.append(f"T{i} | {t.title[:110]} | P{t.priority} | added {_fmt_local(t.created_at, tz)}" + (f" | due {due}" if due else ""))
+    if not rows:
+        lines.append("(none)")
+    elif len(rows) > MAX_LISTED_TASKS:
+        lines.append(f"(only the newest {MAX_LISTED_TASKS} are listed)")
+    return "\n".join(lines), ids
+
+
+def _changes_title(actions: list[dict]) -> str:
+    verbs = {"create_task": "Create", "delete_task": "Delete", "complete_task": "Complete"}
+    counts: dict[str, int] = {}
+    for a in actions:
+        verb = verbs.get(a["type"], "Update")
+        counts[verb] = counts.get(verb, 0) + 1
+    return ", ".join(f"{verb} {n} task{'s' if n != 1 else ''}" for verb, n in counts.items()).capitalize()
+
+
+async def _changes_without_ai(db, user, state: AgentState, cats, now: datetime, tz: str) -> tuple[str, list[PlanAction]]:
+    message = state.get("message", "")
+    selected = state.get("selected_task_ids") or []
+    context = state.get("context") or {}
+    if selected:
+        if DELETE_TASKS_RE.search(message):
+            return "Move the attached tasks to Trash?", [PlanAction(type="delete_task", task_id=i) for i in selected]
+        if SELECTION_CHANGE_RE.search(message):
+            proposal = deterministic_plan(context, now, tz)
+            return proposal.summary, proposal.actions
+        return _chat_fallback(message, context, user), []
+    if DELETE_TASKS_RE.search(message):
+        return (
+            "I need an AI model to work out which tasks you mean, and none is available right now. "
+            "You can tick the tasks in your list and choose Delete instead."
+        ), []
+    request = re.sub(r"^\s*(can|could|will|would) you\s+", "", message, flags=re.I)
+    if message.rstrip().endswith("?") and not pipeline._TASK_VERB_START_RE.match(request):
+        return _chat_fallback(message, context, user), []  # a question, not something to do
+    drafts, meta = await pipeline.extract_drafts(db, user, message, now=now, tz_name=tz, categories=cats, use_ai=False)
+    if not drafts:
+        return (meta.get("notes") or ["I couldn't find a task in that message. Tell me what needs doing."])[0], []
+    await pipeline.classify_drafts(db, user, drafts, categories=cats, use_ai=False)
+    actions = [
+        PlanAction(
+            type="create_task", title=d["title"], description=d.get("description"), due_at=iso(pipeline._parse_iso(d.get("due_at"))),
+            estimate_minutes=d.get("estimate_minutes"), category_slug=d.get("category_slug"), tags=d.get("tags") or [],
+            subtasks=[s if isinstance(s, str) else s.get("title", "") for s in d.get("subtasks") or []],
+            recurrence_freq=(d.get("recurrence") or {}).get("freq"), after_action=d.get("depends_on_index"),
+        )
+        for d in drafts
+    ]
+    return "Here's what I understood from your message.", actions
+
+
+async def propose_changes(state: AgentState, config) -> dict:
+    """Turn a chat message into proposed changes. They only run after the approval step."""
+    db, user = _ctx(config)
+    now = _now(state)
+    tz = _tz(state, user)
+    cats = await _categories(db, user.id)
+    message = state.get("message", "")
+    stage: dict[str, Any] = {"provider": "rules", "used_ai": False, "notes": [], "errors": []}
+    listed, ids = await _listed_tasks(db, user, state.get("selected_task_ids"), tz)
+    try:
+        res = await router.complete(
+            db, user, messages=prompts.change_messages(message, listed, state.get("history") or [], now, tz),
+            schema=ChangeRequest, task_type="chat", max_tokens=2400,
+        )
+        change = res.parsed if isinstance(res.parsed, ChangeRequest) else ChangeRequest.model_validate(res.parsed)
+        reply = change.reply.strip()
+        deletes = list(dict.fromkeys(change.delete_task_ids))
+        actions = [a for a in change.actions if not (a.type == "delete_task" and a.task_id in deletes)]
+        actions += [PlanAction(type="delete_task", task_id=ref) for ref in deletes]
+        for a in actions:
+            a.task_id = ids.get(a.task_id or "", a.task_id)
+            a.depends_on_task_id = ids.get(a.depends_on_task_id or "", a.depends_on_task_id)
+        stage.update(provider=res.provider, used_ai=True, model=res.model, fallback_used=res.fallback_used)
+    except Exception as exc:  # noqa: BLE001
+        if not isinstance(exc, ProviderChainError):
+            log.warning("change_request_failed", error=str(exc)[:300])
+        stage["errors"] = exc.errors[-2:] if isinstance(exc, ProviderChainError) else [{"provider": "chat", "kind": "error", "message": str(exc)[:200]}]
+        stage["notes"].append("Used the built-in rules (AI unavailable).")
+        reply, actions = await _changes_without_ai(db, user, state, cats, now, tz)
+    plan = await pipeline.sanitize_plan(
+        db, user, PlanProposal(title="Changes", summary=reply, actions=actions), categories=cats, now=now,
+    )
+    if state.get("selected_task_ids"):
+        allowed = set(state["selected_task_ids"])
+        plan["actions"] = [a for a in plan["actions"] if a.get("task_id") is None or a["task_id"] in allowed]
+    for a in plan["actions"]:
+        a["label"] = pipeline.plan_action_label(a)
+    meta = _with_stage(state.get("meta"), "changes", stage)
+    if not plan["actions"]:
+        return {"answer": "\n\n".join([reply or "I'm not sure what to change. Can you tell me a bit more?", *plan["warnings"]]), "meta": meta}
+    plan["title"] = _changes_title(plan["actions"])
     return {"plan": plan, "meta": meta}
 
 
@@ -654,9 +685,9 @@ async def execute_actions(state: AgentState, config) -> dict:
     done = [r for r in results if r.get("status") == "done"]
     lines: list[str] = []
     if done:
-        lines.append(f"Plan approved — **{len(done)} change{'s' if len(done) != 1 else ''} applied**:")
+        lines.append(f"Done — **{len(done)} change{'s' if len(done) != 1 else ''} applied**:")
     else:
-        lines.append("Plan approved, but no changes were applied:")
+        lines.append("Approved, but no changes were applied:")
     for r in results:
         mark = "Done" if r.get("status") == "done" else ("Skipped" if r.get("status") == "skipped" else "Failed")
         lines.append(f"- **{mark}:** {r.get('detail') or r.get('type')}")
@@ -724,73 +755,17 @@ async def draft_email(state: AgentState, config) -> dict:
 # Nodes: response
 # ---------------------------------------------------------------------------
 
-def _format_created(created: list[dict], tz_name: str, meta: dict) -> str:
-    lines = [
-        f"Captured **{len(created)} task{'s' if len(created) != 1 else ''}** from your message. "
-        "Everything is editable — AI suggestions stay labelled until you confirm them.",
-        "",
-    ]
-    for i, t in enumerate(created, 1):
-        cat = (t.get("category") or {}).get("name") or "Uncategorised"
-        lines.append(f"{i}. **{t['title']}** — {cat} · {t['priority_code']} {t['priority_label']}")
-        details: list[str] = []
-        cap = ((t.get("ai_meta") or {}).get("capture") or {})
-        due_local = _fmt_local(t.get("due_at"), tz_name)
-        if due_local:
-            hint = f" (“{cap.get('due_phrase')}”)" if cap.get("due_phrase") else ""
-            details.append(f"Due {due_local}{hint}")
-        if t.get("suggested_due_at") and not t.get("due_at"):
-            details.append(
-                f"Suggested deadline {_fmt_local(t['suggested_due_at'], tz_name)} — not applied, confirm it in the task"
-            )
-        if t.get("priority_source") == "ai" and t.get("ai_priority_reason"):
-            details.append(f"AI suggested {t['priority_code']}: {t['ai_priority_reason']}")
-        elif t.get("priority_source") == "user":
-            details.append("Priority set manually")
-        for d in t.get("depends_on") or []:
-            details.append(f"Waits for “{d['title']}”")
-        if t.get("tags"):
-            details.append("Tags: " + ", ".join(x["name"] for x in t["tags"]))
-        if t.get("recurrence"):
-            details.append(f"Repeats: {t['recurrence'].get('freq')}")
-        if details:
-            lines.append("    · " + " · ".join(details))
-    notes = [n for n in (meta.get("notes") or []) if n]
-    if notes:
-        lines.append("")
-        for n in notes[:4]:
-            lines.append(f"Note: {n}")
-    if meta.get("used_ai"):
-        model = meta.get("model") or ""
-        lines.append("")
-        lines.append(f"_Parsed with {meta.get('provider', 'AI')}{' · ' + model if model else ''}. Manual overrides always win._")
-    elif meta.get("source") in ("nl", "ai"):
-        lines.append("")
-        lines.append("_Parsed with the built-in rules engine — no AI provider was needed._")
-    return "\n".join(lines).strip()
-
-
 async def respond(state: AgentState) -> dict:
-    intent = state.get("intent") or "ingest"
     answer = state.get("answer")
-    if intent == "ingest":
-        created = state.get("created") or []
-        if created:
-            text = _format_created(created, state.get("timezone") or "UTC", state.get("meta") or {})
-        else:
-            text = answer or (
-                "I couldn't find an actionable task in that message. Try something like "
-                "“Send my resume to the recruiter tomorrow at 5pm, follow up with HR after three days.”"
-            )
-        return {"response": text}
-    if intent == "plan" and not answer:
-        plan = state.get("plan") or {}
-        decision = state.get("approval_decision") or {}
-        parts = [f"**{plan.get('title') or 'Plan'}**", "", plan.get("summary") or ""]
-        if state.get("approval_decision") is not None and not decision.get("approved"):
-            parts += ["", "No changes were made — you rejected this plan. Ask me to revise it anytime."]
-        return {"response": "\n".join(parts).strip()}
-    return {"response": answer or "Done."}
+    if answer:
+        return {"response": answer}
+    decision = state.get("approval_decision")
+    if decision is not None and not decision.get("approved"):
+        return {"response": "No changes were made. Tell me what you'd like instead."}
+    plan = state.get("plan")
+    if plan:
+        return {"response": f"**{plan.get('title') or 'Plan'}**\n\n{plan.get('summary') or ''}".strip()}
+    return {"response": "Done."}
 
 
 # ---------------------------------------------------------------------------
@@ -800,11 +775,7 @@ async def respond(state: AgentState) -> dict:
 def build_graph(checkpointer=None):
     builder = StateGraph(AgentState)
     builder.add_node("intent_recognition", intent_recognition)
-    builder.add_node("extract_tasks", extract_tasks)
-    builder.add_node("classify_tasks", classify_tasks)
-    builder.add_node("evaluate_priorities", evaluate_priorities)
-    builder.add_node("deadline_dependency", deadline_dependency)
-    builder.add_node("execute_create_tasks", execute_create_tasks)
+    builder.add_node("propose_changes", propose_changes)
     builder.add_node("context_retrieval", context_retrieval)
     builder.add_node("answer_query", answer_query)
     builder.add_node("chat_respond", chat_respond)
@@ -815,33 +786,21 @@ def build_graph(checkpointer=None):
     builder.add_node("respond", respond)
 
     builder.add_edge(START, "intent_recognition")
-    builder.add_conditional_edges(
-        "intent_recognition", route_intent,
-        {
-            "ingest": "extract_tasks", "query": "context_retrieval", "plan": "context_retrieval",
-            "email": "context_retrieval", "chat": "context_retrieval",
-        },
-    )
-    builder.add_conditional_edges(
-        "extract_tasks", route_after_extract, {"continue": "classify_tasks", "respond": "respond"}
-    )
-    builder.add_edge("classify_tasks", "evaluate_priorities")
-    builder.add_edge("evaluate_priorities", "deadline_dependency")
-    builder.add_edge("deadline_dependency", "execute_create_tasks")
-    builder.add_edge("execute_create_tasks", "respond")
+    builder.add_edge("intent_recognition", "context_retrieval")
 
     builder.add_conditional_edges(
         "context_retrieval", route_context,
         {
-            "answer_query": "answer_query", "task_planning": "task_planning",
+            "propose_changes": "propose_changes", "answer_query": "answer_query", "task_planning": "task_planning",
             "draft_email": "draft_email", "chat_respond": "chat_respond",
         },
     )
     builder.add_edge("answer_query", "respond")
     builder.add_edge("chat_respond", "respond")
-    builder.add_conditional_edges(
-        "task_planning", route_after_planning, {"human_approval": "human_approval", "respond": "respond"}
-    )
+    for proposer in ("task_planning", "propose_changes"):
+        builder.add_conditional_edges(
+            proposer, route_after_planning, {"human_approval": "human_approval", "respond": "respond"}
+        )
     builder.add_conditional_edges(
         "human_approval", route_after_approval, {"execute_actions": "execute_actions", "respond": "respond"}
     )

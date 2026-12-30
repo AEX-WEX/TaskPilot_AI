@@ -65,7 +65,13 @@ async def delete_conversation(conversation_id: uuid.UUID, user: User = Depends(g
 @router.post("/conversations/{conversation_id}/messages", response_model=MessageSendOut)
 async def send_message(conversation_id: uuid.UUID, data: MessageSendIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     conv = await assistant_service.get_conversation_or_404(db, user, conversation_id)
-    return await assistant_service.send_message(db, user, conv, data.content, timezone=data.timezone)
+    return await assistant_service.send_message(db, user, conv, data.content, timezone=data.timezone, task_ids=data.task_ids)
+
+
+@router.post("/conversations/{conversation_id}/stop")
+async def stop_message(conversation_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    conv = await assistant_service.get_conversation_or_404(db, user, conversation_id)
+    return {"stopped": assistant_service.stop_reply(conv.id)}
 
 
 @router.post("/conversations/{conversation_id}/resume", response_model=MessageSendOut)

@@ -27,12 +27,14 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Sparkles,
   Trash2,
   Wand2,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
+import { attachTasks } from "@/lib/chat";
 import { useCategories, useRefreshTasks, useTasks } from "@/lib/hooks";
 import { useTrashedToast } from "@/lib/trash";
 import type { Task, TaskListOut } from "@/lib/types";
@@ -478,6 +480,9 @@ export function TaskWorkspace({
               </>
             ) : (
               <>
+                <BulkButton onClick={() => attachTasks(ordered.filter((t) => selection.selected.has(t.id)))}>
+                  <Sparkles className="h-3.5 w-3.5" /> Ask AI
+                </BulkButton>
                 <BulkButton onClick={() => runBulk("complete")} disabled={bulk.isPending}>
                   <CheckCircle2 className="h-3.5 w-3.5" /> Complete
                 </BulkButton>

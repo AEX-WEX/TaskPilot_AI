@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.crypto import decrypt_secret, encrypt_secret, mask_secret
 from app.core.errors import BadRequestError, NotFoundError
 from app.core.timeutil import utcnow
-from app.llm_providers.base import ProviderError, RuntimeConfig
+from app.llm_providers.base import LLMMessage, ProviderError, RuntimeConfig
 from app.llm_providers.providers import ChatModelProvider, model_available
 from app.llm_providers.registry import PROVIDER_INFO
 from app.llm_providers.router import router
@@ -21,7 +21,7 @@ from app.models.user import AISetting, ProviderConfig, User
 from app.schemas.ai import AISettingsUpdate, ProviderTestIn, ProviderUpdate
 from app.services.auth import get_ai_settings
 
-CLOUD_NEEDS_KEY = {"openai", "gemini", "anthropic", "groq", "openrouter"}
+CLOUD_NEEDS_KEY = {"openai", "gemini", "anthropic", "groq", "openrouter", "nvidia"}
 
 
 def _validate_provider(provider: str) -> str:
@@ -44,8 +44,10 @@ def _runtime_for_test(provider: str, base_cfg: RuntimeConfig, overrides: Provide
 
 async def ai_settings_out(db: AsyncSession, user: User) -> dict:
     ai = await get_ai_settings(db, user.id)
+    chain = await router.resolve_chain(db, user.id)
     return {
         "mode": ai.mode,
+        "active_model": chain[0].model if chain else None,
         "local_model": ai.local_model,
         "temperature": ai.temperature,
         "timeout_seconds": ai.timeout_seconds,
@@ -243,7 +245,7 @@ async def test_provider(db: AsyncSession, user: User, provider: str, overrides: 
         if overrides and overrides.deep and ok:
             try:
                 res = await ChatModelProvider(cfg).complete(
-                    [{"role": "user", "content": "Reply with the single word OK."}], temperature=0, max_tokens=8, timeout=min(25.0, float(cfg.timeout_seconds))
+                    [LLMMessage(role="user", content="Reply with the single word OK.")], temperature=0, max_tokens=8, timeout=min(25.0, float(cfg.timeout_seconds))
                 )
                 deep_ok = True
                 deep_detail = f"Model replied in {res.latency_ms} ms."

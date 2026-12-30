@@ -30,6 +30,12 @@
   color-scheme: light;
 }
 
+/* Room taken by the docked chat, so floating bars and messages stay clear of it. */
+:root { --chat-w: 0px; }
+@media (min-width: 1024px) {
+  :root:has([data-chat-panel]) { --chat-w: 400px; }
+}
+
 .dark {
   --paper: #100f0e;
   --paper-2: #171513;

@@ -27,6 +27,7 @@ import {
   CheckCircle2,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { useChatActions } from "@/lib/chat";
 import { useTasks } from "@/lib/hooks";
 import { priorityMeta } from "@/lib/utils";
 import { useUI } from "@/stores/ui";
@@ -63,6 +64,7 @@ export function CommandPalette() {
   const setQuickAddOpen = useUI((s) => s.setQuickAddOpen);
   const setShortcutsOpen = useUI((s) => s.setShortcutsOpen);
   const router = useRouter();
+  const { ask } = useChatActions();
   const { setTheme, resolvedTheme } = useTheme();
   const [query, setQuery] = React.useState("");
   const [search, setSearch] = React.useState("");
@@ -171,7 +173,7 @@ export function CommandPalette() {
                     key={p.prompt}
                     icon={<Sparkles />}
                     value={`ai ${p.label} ${p.prompt}`}
-                    onSelect={() => go(`/assistant?prompt=${encodeURIComponent(p.prompt)}`)}
+                    onSelect={() => run(() => ask(p.prompt))}
                   >
                     {p.label}
                   </PaletteItem>

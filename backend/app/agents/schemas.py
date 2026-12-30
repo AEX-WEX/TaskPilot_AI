@@ -75,10 +75,10 @@ class PriorityAssessment(BaseModel):
 # ---------------------------------------------------------------------------
 
 class PlanAction(BaseModel):
-    type: Literal["create_task", "update_task", "complete_task", "create_subtasks", "add_dependency"] = Field(
+    type: Literal["create_task", "update_task", "complete_task", "delete_task", "create_subtasks", "add_dependency"] = Field(
         description=(
             "create_task: add a new task. update_task: change fields of an existing task (task_id required). "
-            "complete_task: mark an existing task done. create_subtasks: add subtasks to an existing task. "
+            "complete_task: mark an existing task done. delete_task: move an existing task to Trash. create_subtasks: add subtasks to an existing task. "
             "add_dependency: make task_id depend on depends_on_task_id."
         )
     )
@@ -92,6 +92,8 @@ class PlanAction(BaseModel):
     category_slug: str | None = Field(default=None, description="Category slug from the user's categories.")
     tags: list[str] = Field(default_factory=list)
     subtasks: list[str] = Field(default_factory=list, description="Subtask titles for create_subtasks.")
+    recurrence_freq: RecurrenceFreq | None = Field(default=None, description="Only if a new task repeats.")
+    after_action: int | None = Field(default=None, description="create_task only: zero-based index of an earlier create_task that must be done first.")
     reason: str | None = Field(default=None, description="Why this action helps, one short sentence.")
 
 
@@ -100,6 +102,13 @@ class PlanProposal(BaseModel):
     summary: str = Field(description="2-4 sentence summary of the approach. Plain text or simple markdown.")
     actions: list[PlanAction] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+
+
+class ChangeRequest(BaseModel):
+    """What the assistant wants to do about a chat message. Nothing here runs without approval."""
+    reply: str = Field(description="One or two short sentences to the user.")
+    actions: list[PlanAction] = Field(default_factory=list)
+    delete_task_ids: list[str] = Field(default_factory=list, description="Ids of existing tasks to move to Trash.")
 
 
 # ---------------------------------------------------------------------------

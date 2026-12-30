@@ -20,6 +20,7 @@ import {
   ListTodo,
   LogOut,
   Menu as MenuIcon,
+  MessageSquare,
   Moon,
   Plus,
   Search,
@@ -37,7 +38,9 @@ import { useAISettings, useCategories, useDashboard, useMe } from "@/lib/hooks";
 import { cn, initials } from "@/lib/utils";
 import { Button, Spinner } from "@/components/ui";
 import { Menu, Tip } from "@/components/ui/overlays";
+import { useChatStore } from "@/stores/chat";
 import { useUI } from "@/stores/ui";
+import { ChatPanel } from "@/components/chat/chat-panel";
 import { QuickAdd } from "@/components/quick-add";
 import { CommandPalette } from "@/components/command-palette";
 import { ShortcutsDialog } from "@/components/shortcuts-dialog";
@@ -94,6 +97,37 @@ function NavLink({ item, active, onNavigate }: { item: NavItem; active: boolean;
   );
 }
 
+/** Opens or closes the chat panel. On the full chat page it just moves to the message box. */
+function toggleChat() {
+  const { open, setOpen } = useChatStore.getState();
+  if (window.location.pathname === "/assistant") useChatStore.setState((s) => ({ focusTick: s.focusTick + 1 }));
+  else setOpen(!open);
+}
+
+function ChatNavButton({ onNavigate }: { onNavigate?: () => void }) {
+  const onPage = usePathname() === "/assistant";
+  const open = useChatStore((s) => s.open);
+  const working = useChatStore((s) => !!s.sending);
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        onNavigate?.();
+        toggleChat();
+      }}
+      aria-pressed={open || onPage}
+      className={cn(
+        "group mb-2 flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-[7px] text-[13.5px] font-medium transition-colors",
+        open || onPage ? "border-orange/40 bg-orange-soft text-orange" : "border-line bg-surface text-ink hover:border-line-strong hover:bg-surface-2",
+      )}
+    >
+      <MessageSquare className="h-4 w-4 shrink-0 text-orange" />
+      <span className="flex-1 text-left">Chat</span>
+      {working ? <Spinner className="h-3.5 w-3.5" /> : <span className="mono text-[10px] text-muted">Ctrl J</span>}
+    </button>
+  );
+}
+
 function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const dashboard = useDashboard();
@@ -115,7 +149,6 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
   const workspace: NavItem[] = [
     { href: "/jobs", label: "Job Applications", icon: BriefcaseBusiness },
-    { href: "/assistant", label: "AI Assistant", icon: Sparkles },
     { href: "/analytics", label: "Analytics", icon: BarChart3 },
   ];
 
@@ -157,6 +190,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
       </div>
 
       <nav className="flex-1 overflow-y-auto px-3 pb-4" aria-label="Main navigation">
+        <ChatNavButton onNavigate={onNavigate} />
         <div className="space-y-0.5">{main.map((item) => <NavLink key={item.href} item={item} active={isActive(item.href)} onNavigate={onNavigate} />)}</div>
 
         <div className="mt-5 flex items-center justify-between px-2.5">
@@ -216,7 +250,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
             <span className="block truncate text-[12px] font-medium text-ink">
               {ai.data?.mode === "cloud_preferred" ? "Cloud preferred" : ai.data?.mode === "local_preferred" ? "Local preferred" : "Local only"}
             </span>
-            <span className="mono block truncate text-[10.5px] text-muted">{ai.data?.local_model ?? "qwen3:4b"}</span>
+            <span className="mono block truncate text-[10.5px] text-muted">{(ai.data?.active_model ?? ai.data?.local_model ?? "").split("/").pop()}</span>
           </span>
         </Link>
       </div>
@@ -271,6 +305,13 @@ function useGlobalShortcuts() {
       if (meta && e.key.toLowerCase() === "k") {
         e.preventDefault();
         state.setCommandOpen(!state.commandOpen);
+        return;
+      }
+
+      // Chat panel: Ctrl/Cmd + J
+      if (meta && e.key.toLowerCase() === "j") {
+        e.preventDefault();
+        toggleChat();
         return;
       }
 
@@ -348,6 +389,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const setSidebarOpen = useUI((s) => s.setSidebarOpen);
   const setQuickAddOpen = useUI((s) => s.setQuickAddOpen);
   const { resolvedTheme, setTheme } = useTheme();
+  const chatOpen = useChatStore((s) => s.open) && pathname !== "/assistant";
   const [mounted, setMounted] = React.useState(false);
   React.useEffect(() => setMounted(true), []);
   useGlobalShortcuts();
@@ -359,6 +401,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       // Drop the previous user's data, but keep the ["me"] query: this component is still
       // observing it, so removing it would recreate and refetch it in an endless 401 loop.
       qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "me" });
+      useChatStore.getState().reset();
       const next = pathname && pathname !== "/login" ? `?next=${encodeURIComponent(pathname)}` : "";
       router.replace(`/login${next}`);
     }
@@ -384,6 +427,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   async function logout() {
     await api.post("/auth/logout").catch(() => undefined);
     qc.clear();
+    useChatStore.getState().reset();
     toast.success("Signed out. See you on the next runway.");
     router.replace("/login");
   }
@@ -418,7 +462,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const isDark = mounted && resolvedTheme === "dark";
 
   return (
-    <div className="relative z-10 min-h-screen lg:grid lg:grid-cols-[264px_minmax(0,1fr)]">
+    <div className={cn("relative z-10 min-h-screen lg:grid lg:grid-cols-[264px_minmax(0,1fr)]", chatOpen && "xl:pr-[400px]")}>
       {/* Desktop sidebar */}
       <aside className="sticky top-0 hidden h-screen border-r border-line bg-paper-2/70 backdrop-blur lg:block">
         <SidebarContent />
@@ -475,6 +519,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </Button>
               </Tip>
 
+              <Tip label="Chat (Ctrl J)">
+                <button
+                  type="button"
+                  aria-label="Chat"
+                  aria-pressed={chatOpen}
+                  onClick={toggleChat}
+                  className={cn(
+                    "flex h-9 w-9 items-center justify-center rounded-full border transition-colors",
+                    chatOpen ? "border-orange/40 bg-orange-soft text-orange" : "border-line bg-surface text-ink-2 hover:bg-surface-2 hover:text-ink",
+                  )}
+                >
+                  <MessageSquare className="h-[17px] w-[17px]" />
+                </button>
+              </Tip>
+
               <Tip label={isDark ? "Switch to daylight mode" : "Switch to ink-black mode"}>
                 <button
                   type="button"
@@ -520,6 +579,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </footer>
       </div>
+
+      <ChatPanel />
 
       {/* Global overlays */}
       <QuickAdd />

@@ -34,8 +34,8 @@ JOB_PENDING_STAGES = ["to_apply", "applied", "follow_up_required", "interview_sc
 
 EMAIL_DRAFT_STATUSES = ("draft", "sent", "discarded")
 
-PROVIDER_NAMES = ("ollama", "openai", "gemini", "anthropic", "groq", "openrouter", "custom")
-CLOUD_PROVIDERS = ("openai", "gemini", "anthropic", "groq", "openrouter", "custom")
+PROVIDER_NAMES = ("ollama", "openai", "gemini", "anthropic", "groq", "openrouter", "nvidia", "custom")
+CLOUD_PROVIDERS = ("openai", "gemini", "anthropic", "groq", "openrouter", "nvidia", "custom")
 PROVIDER_LABELS = {
     "ollama": "Ollama (local)",
     "openai": "OpenAI",
@@ -43,6 +43,7 @@ PROVIDER_LABELS = {
     "anthropic": "Anthropic",
     "groq": "Groq",
     "openrouter": "OpenRouter",
+    "nvidia": "NVIDIA",
     "custom": "Custom OpenAI-compatible",
 }
 AI_MODES = ("local_only", "cloud_preferred", "local_preferred")

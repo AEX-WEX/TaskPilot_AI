@@ -59,19 +59,19 @@ export function SelectAllBar({ selection, shown, total = shown, noun }: { select
 export function BulkBar({ selection, children }: { selection: Selection; children: React.ReactNode }) {
   if (selection.count === 0) return null;
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-5 z-40 flex justify-center px-4">
+    <div className="pointer-events-none fixed bottom-5 left-0 right-[var(--chat-w)] lg:left-[264px] z-40 flex justify-center px-4">
       <div role="toolbar" aria-label="Actions for selected items" className="animate-rise pointer-events-auto flex max-w-full flex-wrap items-center gap-1.5 rounded-2xl border border-line-strong bg-ink px-3 py-2 text-paper shadow-[var(--shadow-pop)]">
-        <span className="mono px-1.5 text-[11.5px] font-semibold">{selection.count} selected</span>
-        <span className="mx-0.5 h-5 w-px bg-paper/20" aria-hidden />
-        {children}
         <button
           type="button"
           onClick={selection.clear}
-          className="ml-1 flex h-7 w-7 items-center justify-center rounded-full text-paper/70 hover:bg-paper/15 hover:text-paper"
+          className="flex h-7 w-7 items-center justify-center rounded-full text-paper/70 hover:bg-paper/15 hover:text-paper"
           aria-label="Clear selection"
         >
           <X className="h-4 w-4" />
         </button>
+        <span className="mono px-1.5 text-[11.5px] font-semibold">{selection.count} selected</span>
+        <span className="mx-0.5 h-5 w-px bg-paper/20" aria-hidden />
+        {children}
       </div>
     </div>
   );

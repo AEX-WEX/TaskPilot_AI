@@ -30,6 +30,7 @@ function ThemedToaster() {
       theme={resolvedTheme === "dark" ? "dark" : "light"}
       position="bottom-right"
       closeButton
+      offset={{ bottom: 24, right: "calc(var(--chat-w) + 24px)" }}
       toastOptions={{
         style: {
           background: "var(--surface)",

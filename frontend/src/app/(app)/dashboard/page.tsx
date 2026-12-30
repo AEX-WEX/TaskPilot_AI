@@ -2,7 +2,6 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { format } from "date-fns";
 import {
   Activity as ActivityIcon,
@@ -22,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useChatActions } from "@/lib/chat";
 import { api, errorMessage } from "@/lib/api";
 import { useDashboard, useMe, useRefreshTasks, useTaskAction } from "@/lib/hooks";
 import type { Task } from "@/lib/types";
@@ -118,7 +118,7 @@ function SuggestedDueCard() {
 }
 
 export default function DashboardPage() {
-  const router = useRouter();
+  const { ask } = useChatActions();
   const dashboard = useDashboard();
   const me = useMe();
   const setQuickAddOpen = useUI((s) => s.setQuickAddOpen);
@@ -168,7 +168,7 @@ export default function DashboardPage() {
         description="What needs to move today, in the order it matters. Priorities are computed from deadlines, impact and dependencies — and you can override any of them."
         actions={
           <>
-            <Button variant="outline" size="sm" onClick={() => router.push("/assistant?prompt=" + encodeURIComponent("Plan the rest of my day"))}>
+            <Button variant="outline" size="sm" onClick={() => ask("Plan the rest of my day")}>
               <ListChecks className="h-3.5 w-3.5" /> Plan my day
             </Button>
             <Button variant="signal" size="sm" onClick={() => setQuickAddOpen(true, "capture")}>

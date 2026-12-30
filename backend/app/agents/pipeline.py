@@ -45,7 +45,7 @@ from app.models.user import User, UserPreference
 from app.services import priority as priority_engine
 from app.services.auth import get_ai_settings, get_preferences
 from app.services.classification import classify_text, find_category_by_slug
-from app.services.priority import evaluate_priority, priority_label
+from app.services.priority import evaluate_priority
 
 log = get_logger("agents.pipeline")
 
@@ -130,6 +130,10 @@ def strip_injection(text: str) -> tuple[str, int]:
 # Intent recognition (deterministic router)
 # ---------------------------------------------------------------------------
 
+# "Create a task…", "delete those tasks": a change to the list, however else the sentence reads.
+_CHANGE_TASKS_RE = re.compile(r"\b(create|add|make|delete|remove|trash)\b(?:\s+[\w']+){0,4}?\s+tasks?\b", re.I)
+
+
 def detect_intent(text: str) -> tuple[str, float]:
     msg = (text or "").strip()
     if not msg:
@@ -137,6 +141,8 @@ def detect_intent(text: str) -> tuple[str, float]:
     # Pure greetings / help requests are chat, even though they start with "what" or "how".
     if GREETING_RE.match(msg):
         return "chat", 0.9
+    if looks_like_pasted_post(msg) or (_CHANGE_TASKS_RE.search(msg) and not QUERY_START_RE.match(msg)):
+        return "ingest", 0.9
     if EMAIL_INTENT_RE.search(msg) and not msg.rstrip().endswith("?"):
         return "email", 0.85
     if PLAN_INTENT_RE.search(msg):
@@ -377,48 +383,18 @@ def _merge_llm_with_deterministic(
         det_to_llm[i] = j
         llm_to_det[j] = i
 
-    drafts: list[dict] = []
-    det_new_index: dict[int, int] = {}
-    llm_new_index: dict[int, int] = {}
-    for i in range(n):
-        if i in det_to_llm:
-            j = det_to_llm[i]
-            d = _llm_draft_from(llm_tasks[j], text=text, det_hint=det[i], now=now, tz_name=tz_name, idx=i)
-            llm_new_index[j] = len(drafts)
-        else:
-            d = _det_to_draft(det[i])
-            det_new_index[i] = len(drafts)
-        drafts.append(d)
-    for j in range(m):
-        if j in llm_to_det:
-            continue
-        d = _llm_draft_from(llm_tasks[j], text=text, det_hint=None, now=now, tz_name=tz_name, idx=n + j)
-        llm_new_index[j] = len(drafts)
-        drafts.append(d)
-
-    # Remap dependencies onto final ordering
-    for j, new_idx in llm_new_index.items():
-        d = drafts[new_idx]
+    # The model's list is final: the rule parser only adds dates and phrases to it. Adding the parser's
+    # own leftovers turned one pasted post into fifteen tasks.
+    drafts = [
+        _llm_draft_from(lt, text=text, det_hint=det[llm_to_det[j]] if j in llm_to_det else None, now=now, tz_name=tz_name, idx=j)
+        for j, lt in enumerate(llm_tasks)
+    ]
+    for j, d in enumerate(drafts):
         dep = d.pop("_llm_dep", None)
-        if dep is not None and dep in llm_new_index:
-            target = llm_new_index[dep]
-            if target != new_idx:
-                d["depends_on_index"] = target
-        if d.get("depends_on_index") is None and FOLLOW_UP_RE.search(d["title"]) and new_idx > 0:
-            d["depends_on_index"] = new_idx - 1
-    for old_i, new_idx in det_new_index.items():
-        d = drafts[new_idx]
-        dep = d.get("depends_on_index")
-        if dep is not None and dep in det_new_index:
-            target = det_new_index[dep]
-            d["depends_on_index"] = target if target != new_idx else None
-        elif dep is not None:
-            d["depends_on_index"] = None
-        if d.get("depends_on_index") is None and FOLLOW_UP_RE.search(d["title"]) and new_idx > 0:
-            d["depends_on_index"] = new_idx - 1
-    for d in drafts:
-        d.pop("_llm_dep", None)
         d.pop("_ai_priority_hint_from_extract", None)
+        d["depends_on_index"] = dep if dep is not None and dep != j and 0 <= dep < m else None
+        if d["depends_on_index"] is None and j > 0 and FOLLOW_UP_RE.search(d["title"]):
+            d["depends_on_index"] = j - 1
     return drafts
 
 
@@ -436,6 +412,18 @@ def _resolve_after_offsets(drafts: list[dict], now: datetime) -> None:
                 base = dep_due
         d["due_at"] = iso(base + timedelta(seconds=int(delta)))
         d["after_delta_seconds"] = None
+
+
+_LIST_LINE_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)]|\[[ x]\])\s+", re.I)
+
+
+def looks_like_pasted_post(text: str) -> bool:
+    """A long text that isn't a to-do list: a job ad, email or article the user copied in."""
+    lines = [line for line in (text or "").splitlines() if line.strip()]
+    if len(lines) < 4 or len((text or "").split()) < 70:
+        return False
+    todo_like = sum(1 for line in lines if _LIST_LINE_RE.match(line) or _TASK_VERB_START_RE.match(line))
+    return todo_like < len(lines) / 2
 
 
 async def extract_drafts(
@@ -464,6 +452,10 @@ async def extract_drafts(
         )
         return [], meta
     det = extract_tasks_deterministic(clean_text, now=now, tz_name=tz_name, categories=categories)
+    if len(det) > 1 and looks_like_pasted_post(clean_text):
+        # Without a model we can't tell what matters in a pasted post, so keep it whole as one task.
+        first_line = next(line for line in clean_text.splitlines() if line.strip())
+        det = [{**det[0], "title": _clean_title(first_line), "description": clean_text[:2000], "source_phrase": first_line, "subtasks": []}]
 
     llm_tasks: list[ExtractedTaskDraft] | None = None
     if use_ai:
@@ -803,7 +795,7 @@ async def run_capture(
 # Plan execution
 # ---------------------------------------------------------------------------
 
-PLAN_ACTION_TYPES = {"create_task", "update_task", "complete_task", "create_subtasks", "add_dependency"}
+PLAN_ACTION_TYPES = {"create_task", "update_task", "complete_task", "delete_task", "create_subtasks", "add_dependency"}
 
 
 async def sanitize_plan(
@@ -819,14 +811,15 @@ async def sanitize_plan(
         proposal = PlanProposal.model_validate(proposal)
     from sqlalchemy import select as sa_select
 
-    own_ids = set(
-        (await db.execute(sa_select(Task.id).where(Task.user_id == user.id))).scalars().all()
-    )
+    own_titles = {
+        tid: title for tid, title in (await db.execute(sa_select(Task.id, Task.title).where(Task.user_id == user.id))).all()
+    }
     by_slug = {c.slug: c for c in categories}
-    max_actions = 25
+    max_actions = 60
+    new_index: dict[int, int] = {}  # position in the proposal -> position in the cleaned list
     actions: list[dict] = []
     warnings: list[str] = []
-    for raw in proposal.actions[: max_actions + 10]:
+    for raw_idx, raw in enumerate(proposal.actions[: max_actions + 10]):
         a = raw.model_dump() if hasattr(raw, "model_dump") else dict(raw)
         atype = a.get("type")
         if atype not in PLAN_ACTION_TYPES:
@@ -839,20 +832,22 @@ async def sanitize_plan(
                 tid = uuid.UUID(str(value))
             except Exception:  # noqa: BLE001
                 return None
-            return tid if tid in own_ids else None
+            return tid if tid in own_titles else None
 
-        if atype in ("update_task", "complete_task", "create_subtasks", "add_dependency"):
+        if atype in ("update_task", "complete_task", "delete_task", "create_subtasks", "add_dependency"):
             tid = _valid_task_id(a.get("task_id"))
             if tid is None:
                 warnings.append(f"Skipped {atype.replace('_', ' ')}: target task was not found in your tasks.")
                 continue
             clean["task_id"] = str(tid)
+            clean["task_title"] = own_titles[tid]
         if atype == "add_dependency":
             dep = _valid_task_id(a.get("depends_on_task_id"))
             if dep is None or str(dep) == clean["task_id"]:
                 warnings.append("Skipped dependency: invalid prerequisite task.")
                 continue
             clean["depends_on_task_id"] = str(dep)
+            clean["depends_on_title"] = own_titles[dep]
             clean["title"] = ""
         if atype in ("create_task", "update_task"):
             if atype == "create_task" or a.get("title"):
@@ -894,6 +889,13 @@ async def sanitize_plan(
             if atype == "create_subtasks" and not subs:
                 warnings.append("Skipped subtasks action with no subtasks.")
                 continue
+        if atype == "create_task":
+            if a.get("recurrence_freq"):
+                clean["recurrence_freq"] = a["recurrence_freq"]
+            before = new_index.get(a["after_action"]) if isinstance(a.get("after_action"), int) else None
+            if before is not None and actions[before]["type"] == "create_task":
+                clean["after_action"] = before
+        new_index[raw_idx] = len(actions)
         actions.append(clean)
         if len(actions) >= max_actions:
             break
@@ -907,28 +909,29 @@ async def sanitize_plan(
 
 
 def plan_action_label(action: dict) -> str:
+    """One line naming the task and what happens to it. Due date and priority are left to the UI,
+    which shows them next to this in the user's own timezone."""
     atype = action.get("type")
+    name = f"“{action.get('task_title') or 'task'}”"
     if atype == "create_task":
         return f"New task: {action.get('title')}"
     if atype == "update_task":
         bits = []
         if action.get("title"):
             bits.append(f"rename to “{action['title']}”")
-        if action.get("priority") is not None:
-            bits.append(f"priority → {priority_label(int(action['priority']))}")
-        if action.get("due_at"):
-            bits.append(f"due {str(action['due_at'])[:16].replace('T', ' ')}")
         if action.get("category_slug"):
             bits.append(f"category → {action['category_slug']}")
         if action.get("estimate_minutes"):
             bits.append(f"estimate {action['estimate_minutes']}m")
-        return "Update task: " + (", ".join(bits) or "edit details")
+        return f"{name}: {', '.join(bits)}" if bits else str(action.get("task_title") or "Edit details")
     if atype == "complete_task":
-        return "Mark task complete"
+        return f"Mark {name} complete"
+    if atype == "delete_task":
+        return f"Move {name} to Trash"
     if atype == "create_subtasks":
-        return f"Add {len(action.get('subtasks') or [])} subtask(s)"
+        return f"Add subtasks to {name}: {', '.join(action.get('subtasks') or [])}"
     if atype == "add_dependency":
-        return "Add dependency"
+        return f"{name} waits for “{action.get('depends_on_title') or 'another task'}”"
     return str(atype)
 
 
@@ -956,6 +959,7 @@ async def execute_plan_actions(
         action_list = edits["actions"]
     removed = set(int(i) for i in edits.get("remove", []) if str(i).isdigit()) if isinstance(edits.get("remove"), list) else set()
 
+    created: dict[int, uuid.UUID] = {}
     for idx, action in enumerate(action_list):
         if idx in removed:
             results.append({"index": idx, "type": action.get("type"), "status": "skipped", "detail": "Removed by user."})
@@ -973,6 +977,8 @@ async def execute_plan_actions(
                     due_at=_parse_iso(action.get("due_at")),
                     estimate_minutes=action.get("estimate_minutes"),
                     tags=action.get("tags") or [],
+                    recurrence=_recurrence_from(action.get("recurrence_freq"), None),
+                    depends_on=[created[action["after_action"]]] if action.get("after_action") in created else None,
                     source="ai", ai_meta={"plan_action": True, "reason": action.get("reason")},
                     now=now, commit=False,
                     activity_detail="Created from an approved plan.",
@@ -980,6 +986,7 @@ async def execute_plan_actions(
                 for sub in (action.get("subtasks") or [])[:10]:
                     await task_service.insert_task(db, user, title=sub, parent_id=task.id, source="ai", now=now, commit=False)
                 await db.commit()
+                created[idx] = task.id
                 results.append({"index": idx, "type": atype, "status": "done", "task_id": str(task.id), "detail": f"Created “{task.title}”."})
             elif atype == "update_task":
                 task = await task_service.get_task_or_404(db, user, uuid.UUID(str(action["task_id"])))
@@ -1005,6 +1012,13 @@ async def execute_plan_actions(
                 task = await task_service.get_task_or_404(db, user, uuid.UUID(str(action["task_id"])))
                 await task_service.complete_task(db, user, task)
                 results.append({"index": idx, "type": atype, "status": "done", "task_id": str(task.id), "detail": f"Completed “{task.title}”."})
+            elif atype == "delete_task":
+                from app.services import trash
+
+                task = await task_service.get_task_or_404(db, user, uuid.UUID(str(action["task_id"])))
+                title = task.title
+                await trash.trash_tasks(db, user, [task], "Moved to Trash by the assistant, with your approval.")
+                results.append({"index": idx, "type": atype, "status": "done", "task_id": str(action["task_id"]), "detail": f"Moved “{title}” to Trash."})
             elif atype == "create_subtasks":
                 parent = await task_service.get_task_or_404(db, user, uuid.UUID(str(action["task_id"])))
                 added = 0

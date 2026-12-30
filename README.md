@@ -114,7 +114,7 @@ ollama pull qwen3:4b
 
 If the model fails to load with an out-of-memory error, lower the context length in Ollama's settings (for example, to 4K) and close other memory-heavy apps.
 
-You can also add a cloud provider in **Settings**: OpenAI, Google Gemini, Anthropic, Groq, OpenRouter, or any OpenAI-compatible server. When you use a cloud provider, the content of your requests is sent to it. API keys are encrypted before they are stored.
+You can also add a cloud provider in **Settings**: OpenAI, Google Gemini, Anthropic, Groq, OpenRouter, NVIDIA, or any OpenAI-compatible server. When you use a cloud provider, the content of your requests is sent to it. API keys are encrypted before they are stored.
 
 ## Optional: Gmail
 

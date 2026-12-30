@@ -164,10 +164,12 @@ async def test_assistant_message_capture_creates_tasks(client, user):
     res = await _say(client, cid, "Prepare for the Python interview tomorrow at 3pm")
     assert res.status_code == 200, res.text
     body = res.json()
-    assert body["pending_approval"] is None
     assert body["meta"]["intent"] == "ingest"
     assert body["meta"]["used_ai"] is False
-    created_ids = body["meta"].get("created_task_ids") or []
+    assert [a["type"] for a in body["pending_approval"]["actions"]] == ["create_task"]
+    assert await _tasks(client) == [], "chat must ask before creating"
+    body = (await client.post(f"{API}/assistant/conversations/{cid}/resume", json={"approved": True})).json()
+    created_ids = [r["task_id"] for r in body["meta"]["execution"]]
     assert len(created_ids) == 1
     task = (await client.get(f"{API}/tasks/{created_ids[0]}")).json()
     assert task["title"].lower().startswith("prepare for the python interview")
@@ -197,12 +199,9 @@ async def test_plan_requires_approval_and_nothing_changes_before_it(client, user
     # Nothing was written yet.
     still = (await client.get(f"{API}/tasks/{task['id']}")).json()
     assert still["due_at"] is None
-    # Pending state is exposed on the conversation and blocks new messages.
+    # Pending state is exposed on the conversation.
     detail = (await client.get(f"{API}/assistant/conversations/{cid}")).json()
     assert detail["pending_approval"] is not None
-    blocked = await _say(client, cid, "Never mind, tell me a joke")
-    assert blocked.status_code == 400
-    assert blocked.json()["error"]["code"] == "approval_pending"
 
     approved = await client.post(f"{API}/assistant/conversations/{cid}/resume", json={"approved": True})
     assert approved.status_code == 200, approved.text

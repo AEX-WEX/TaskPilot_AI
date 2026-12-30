@@ -51,6 +51,14 @@ PROVIDER_INFO: dict[str, dict] = {
         "default_base_url": "https://openrouter.ai/api/v1",
         "help": "OpenAI-compatible gateway with free and paid models.",
     },
+    "nvidia": {
+        "label": "NVIDIA",
+        "is_local": False,
+        "requires_api_key": True,
+        "suggested_model": "nvidia/nemotron-3-ultra-550b-a55b",
+        "default_base_url": "https://integrate.api.nvidia.com/v1",
+        "help": "API key from build.nvidia.com. Many hosted models behind one key.",
+    },
     "custom": {
         "label": "Custom OpenAI-compatible",
         "is_local": False,
