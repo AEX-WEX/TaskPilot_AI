@@ -31,6 +31,7 @@ class MessageOut(BaseModel):
 
 
 class MessageSendIn(BaseModel):
+    pasted: bool = False
     content: str = Field(min_length=1, max_length=6000)
     timezone: str | None = None
     # Tasks the user attached: the question or plan is then only about these.
@@ -67,6 +68,7 @@ class ConversationDetailOut(BaseModel):
 
 
 class CaptureIn(BaseModel):
+    pasted: bool = False
     text: str = Field(min_length=2, max_length=6000)
     timezone: str | None = None
 

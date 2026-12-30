@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from contextlib import ExitStack
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
@@ -21,7 +22,7 @@ from app.models.task import Attachment, Task
 from app.models.user import User
 from app.schemas.job import JobApplicationCreate, JobApplicationUpdate
 from app.services import attachments as attachment_service
-from app.services import reminders, trash
+from app.services import job_documents, reminders, trash
 
 log = get_logger("services.jobs")
 
@@ -87,7 +88,7 @@ async def serialize_jobs(db: AsyncSession, user: User, jobs: list[JobApplication
             "notes": j.notes, "position": j.position, "source": j.source,
             "created_at": ensure_utc(j.created_at), "updated_at": ensure_utc(j.updated_at),
             "events": sorted(j.events or [], key=lambda e: (ensure_utc(e.created_at), str(e.id))),
-            "resume": resume,
+            "resume": resume, "original_text": (j.ai_meta or {}).get("original_text"),
             "linked_tasks_count": int(task_counts.get(j.id, 0)),
             "follow_up_overdue": bool(
                 follow is not None and follow < now and j.stage in JOB_ACTIVE_STAGES and j.stage != "offer_received"
@@ -144,7 +145,7 @@ async def create_job(db: AsyncSession, user: User, data: JobApplicationCreate, *
         interview_at=ensure_utc(data.interview_at),
         notes=data.notes,
         source=data.source or "manual",
-        ai_meta=data.ai_meta,
+        ai_meta={**(data.ai_meta or {}), "original_text": data.original_text or data.job_description},
         position=await next_position(db, user.id),
     )
     if job.stage != "to_apply" and job.applied_at is None:
@@ -154,8 +155,11 @@ async def create_job(db: AsyncSession, user: User, data: JobApplicationCreate, *
     _add_event(db, job, "created", to_stage=job.stage, note="Application added" + (f" from {job.source}" if job.source != "manual" else ""))
     if job.applied_at:
         _add_event(db, job, "applied", to_stage=job.stage, note="Application submitted", meta={"applied_at": str(job.applied_at)})
-    await reminders.sync_job_reminders(db, job, now=now)
-    await db.commit()
+    with ExitStack() as cleanup:
+        await job_documents.copy_selection(db, user, job, data.document_selection, cleanup)
+        await reminders.sync_job_reminders(db, job, now=now)
+        await db.commit()
+        cleanup.pop_all()
     await db.refresh(job)
     return job
 

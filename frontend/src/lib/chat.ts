@@ -71,10 +71,9 @@ export function useChatActions() {
       refreshRef.current();
     }
 
-    async function send(raw: string) {
-      const content = raw.trim();
+    async function send(content: string, pasted = false) {
       const { sending: busy, activeId, attached } = store.getState();
-      if (!content || busy) return;
+      if (!content.trim() || busy) return;
       const cached = activeId ? qc.getQueryData<ConversationDetailOut>(["conversation", activeId]) : undefined;
       const key = ++lastKey;
       const mine: SendingMessage = {
@@ -85,7 +84,7 @@ export function useChatActions() {
         userMessagesBefore: cached?.messages.filter((m) => m.role === "user").length ?? 0,
         stopping: false,
       };
-      store.setState((s) => ({ sending: mine, attached: [], input: s.input.trim() === content ? "" : s.input }));
+      store.setState((s) => ({ sending: mine, attached: [], ...(s.input === content ? { input: "", pasted: false } : {}) }));
       // Signing out resets the store; a reply arriving later must then be ignored.
       const stillMine = () => store.getState().sending?.key === key;
 
@@ -102,6 +101,7 @@ export function useChatActions() {
         }
         const res = await api.post<MessageSendOut>(`/assistant/conversations/${conversationId}/messages`, {
           content,
+          pasted,
           timezone: browserTimezone(),
           task_ids: attached.map((t) => t.id),
         });
@@ -117,7 +117,7 @@ export function useChatActions() {
         if (!stillMine()) return;
         toast.error(errorMessage(err));
         // Give the message back so it can be sent again, without touching anything typed since.
-        store.setState((s) => (s.activeId === conversationId && !s.input ? { input: content, attached } : s));
+        store.setState((s) => (s.activeId === conversationId && !s.input ? { input: content, pasted, attached } : s));
       }
       store.setState({ sending: null });
       reload(conversationId);

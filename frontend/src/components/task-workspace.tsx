@@ -101,7 +101,7 @@ export interface TaskWorkspaceProps {
   apiView: string;
   eyebrow: string;
   title: React.ReactNode;
-  description: string;
+  description: React.ReactNode;
   /** When set, the list is locked to a single category slug. */
   categorySlug?: string;
   /** Optional extra filter for the backend (e.g. status=active for a category view). */

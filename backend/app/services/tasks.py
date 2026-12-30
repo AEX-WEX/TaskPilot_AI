@@ -817,6 +817,7 @@ async def create_task(db: AsyncSession, user: User, data: TaskCreate) -> Task:
         user,
         title=data.title,
         description=data.description,
+        ai_meta={"original_text": data.description} if data.description else None,
         notes=data.notes,
         category=category,
         category_source="user" if category else None,
@@ -854,6 +855,8 @@ async def update_task(db: AsyncSession, user: User, task: Task, data: TaskUpdate
     if "description" in fields:
         new_desc = data.description if data.description else None
         if new_desc != task.description:
+            if new_desc and not task.description and not (task.ai_meta or {}).get("original_text"):
+                task.ai_meta = {**(task.ai_meta or {}), "original_text": new_desc}
             task.description = new_desc
             changes.append("description")
     if "notes" in fields:

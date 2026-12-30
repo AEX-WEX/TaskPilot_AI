@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from pathlib import Path
 from typing import Literal
 from urllib.parse import urlencode
 
@@ -20,6 +21,8 @@ from app.models.task import Attachment
 from app.models.user import User
 from app.schemas.job import (
     AttachmentRef,
+    DocumentLibraryOut,
+    DocumentVersionIn,
     EmailDraftOut,
     EmailDraftUpdate,
     EmailGenerateIn,
@@ -33,6 +36,7 @@ from app.schemas.job import (
     JobListOut,
     JobStageUpdate,
 )
+from app.services import job_documents
 from app.services import attachments as attachment_service
 from app.services import email as email_service
 from app.services import jobs as job_service
@@ -52,6 +56,38 @@ async def list_jobs(
     user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
 ):
     return await job_service.list_jobs(db, user, stage=stage, active_only=active_only, search=search, limit=limit)
+
+
+@router.get("/documents", response_model=DocumentLibraryOut)
+async def document_library(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    items, defaults = await job_documents.library(db, user)
+    return {"items": items, "defaults": defaults}
+
+
+@router.post("/documents", response_model=AttachmentRef, status_code=201)
+async def upload_library_document(kind: Literal["resume", "cover_letter"], file: UploadFile = File(...),
+                                  user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    return await attachment_service.save_upload(db, user, file, kind="library_" + kind, extract_text=True)
+
+
+@router.put("/documents/{file_id}/default", status_code=204)
+async def default_document(file_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    await job_documents.set_default(db, user, file_id)
+
+
+@router.get("/documents/{file_id}/text")
+async def document_text(file_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    file = await job_documents.editable(db, user, file_id)
+    text = file.extracted_text or attachment_service._extract_text(
+        attachment_service.resolve_file(file).read_bytes(), Path(file.filename).suffix.lower())
+    return {"text": text or ""}
+
+
+@router.post("/documents/{file_id}/versions", response_model=AttachmentRef, status_code=201)
+async def edit_document(file_id: uuid.UUID, data: DocumentVersionIn, user: User = Depends(get_current_user),
+                        db: AsyncSession = Depends(get_db)):
+    file = await job_documents.editable(db, user, file_id)
+    return await job_documents.save_version(db, user, file, data.name, data.text, data.format)
 
 
 @router.post("/parse-jd", response_model=JDExtractOut)
@@ -127,6 +163,15 @@ async def add_note(job_id: uuid.UUID, body: dict, user: User = Depends(get_curre
 async def upload_resume(job_id: uuid.UUID, file: UploadFile = File(...), user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     job = await job_service.get_job_or_404(db, user, job_id)
     return await job_service.attach_resume(db, user, job, file)
+
+
+@router.post("/{job_id}/attachments", response_model=AttachmentRef, status_code=201)
+async def upload_job_document(
+    job_id: uuid.UUID, kind: Literal["cover_letter", "portfolio", "other"],
+    file: UploadFile = File(...), user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db),
+):
+    job = await job_service.get_job_or_404(db, user, job_id)
+    return await attachment_service.save_upload(db, user, file, kind=kind, job_application_id=job.id)
 
 
 @router.get("/{job_id}/attachments", response_model=list[AttachmentRef])
@@ -216,16 +261,10 @@ async def send_draft(draft_id: uuid.UUID, data: EmailSendIn, user: User = Depend
             code="send_confirmation_required",
         )
     draft = await job_service.get_email_draft_or_404(db, user, draft_id)
-    if draft.task_id and not data.mark_task_done:
-        # Send first while suppressing completion; temporarily detach the task link, restore after.
-        task_id = draft.task_id
-        draft.task_id = None
-        sent = await gmail_service.send_draft_via_gmail(db, user, draft, mark_task_done=False)
-        sent.task_id = task_id
-        await db.commit()
-        await db.refresh(sent)
-        return sent
-    return await gmail_service.send_draft_via_gmail(db, user, draft, mark_task_done=data.mark_task_done)
+    return await gmail_service.send_draft_via_gmail(
+        db, user, draft, mark_task_done=data.mark_task_done, attachment_ids=data.attachment_ids,
+    )
+
 
 
 @emails_router.get("/gmail/status", response_model=GmailStatusOut)

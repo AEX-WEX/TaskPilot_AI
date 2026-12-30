@@ -629,11 +629,18 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
             }}
             onBlur={() => void saveNow()}
             rows={3}
-            maxLength={5000}
+            maxLength={6000}
             placeholder="What does done look like? Add context, links or acceptance criteria."
             className="min-h-[76px] resize-y bg-surface text-[13.5px] leading-relaxed"
           />
         </section>
+
+        {typeof task.ai_meta?.original_text === "string" && (
+          <section className="mt-4">
+            <SectionLabel icon={<FileText />}>Context</SectionLabel>
+            <div className="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-line bg-surface-2 px-3 py-2 text-[13px] leading-relaxed text-ink-2">{task.ai_meta.original_text}</div>
+          </section>
+        )}
 
         {/* Notes */}
         <section className="mt-4">

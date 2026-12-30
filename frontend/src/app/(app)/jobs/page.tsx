@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { addDays, format } from "date-fns";
 import { toast } from "sonner";
 import {
@@ -11,7 +11,6 @@ import {
   Building2,
   CheckCircle2,
   Clock,
-  Download,
   ExternalLink,
   FileText,
   History,
@@ -25,17 +24,15 @@ import {
   StickyNote,
   Trash2,
   TriangleAlert,
-  Upload,
   X,
 } from "lucide-react";
-import { api, attachmentUrl, errorMessage } from "@/lib/api";
+import { api, errorMessage } from "@/lib/api";
 import { useDrafts, useGmailStatus, useJob, useJobs, useRefreshTasks } from "@/lib/hooks";
 import { useTrashedToast } from "@/lib/trash";
 import { useSelection } from "@/lib/use-selection";
 import type { Attachment, EmailDraft, JDExtract, JobApplication } from "@/lib/types";
 import {
   cn,
-  formatBytes,
   formatDueShort,
   fromDateTimeLocal,
   humanizeAction,
@@ -51,6 +48,8 @@ import {
   type JobStageMeta,
 } from "@/lib/constants";
 import { Badge, Button, EmptyState, ErrorState, Field, Input, Label, Select, Skeleton, Textarea } from "@/components/ui";
+import { DocumentLibrary, documentKinds, documentLabel, useDocumentLibrary, type DocumentSelection } from "@/components/document-library";
+import { JobDocuments } from "@/components/job-documents";
 import { ConfirmDialog, Modal, Sheet } from "@/components/ui/overlays";
 import { BULK_SELECT_CLASS, BulkBar, BulkButton, SelectAllBar, SelectBox } from "@/components/selection";
 
@@ -84,6 +83,9 @@ function AddJobDialog({
   onOpenChange: (v: boolean) => void;
   onCreated: (job: JobApplication) => void;
 }) {
+  const library = useDocumentLibrary(open);
+  const [overrides, setOverrides] = React.useState<DocumentSelection>({});
+  const selection = { ...library.data?.defaults, ...overrides };
   const [form, setForm] = React.useState<JobForm>(EMPTY_JOB);
   const [jdText, setJdText] = React.useState("");
   const [parsing, setParsing] = React.useState(false);
@@ -94,6 +96,7 @@ function AddJobDialog({
   React.useEffect(() => {
     if (open) {
       setForm(EMPTY_JOB);
+      setOverrides({});
       setJdText("");
       setParseNote(null);
       setShowJd(false);
@@ -118,7 +121,7 @@ function AddJobDialog({
         recruiter_name: parsed.recruiter_name || f.recruiter_name,
         recruiter_email: parsed.recruiter_email || f.recruiter_email,
         application_link: parsed.application_link || f.application_link,
-        job_description: f.job_description || jdText.trim(),
+        job_description: f.job_description || jdText,
         notes: f.notes || [parsed.summary, parsed.skills?.length ? `Skills: ${parsed.skills.join(", ")}` : "", parsed.notes].filter(Boolean).join("\n\n"),
         follow_up_at: f.follow_up_at || (parsed.suggested_follow_up_days ? format(addDays(new Date(), parsed.suggested_follow_up_days), "yyyy-MM-dd'T'HH:mm") : ""),
       }));
@@ -144,6 +147,7 @@ function AddJobDialog({
     setSaving(true);
     try {
       const payload: Record<string, unknown> = {
+        document_selection: selection,
         company: form.company.trim(),
         role: form.role.trim(),
         stage: form.stage,
@@ -151,7 +155,8 @@ function AddJobDialog({
         recruiter_name: clean(form.recruiter_name),
         recruiter_email: clean(form.recruiter_email),
         application_link: clean(form.application_link),
-        job_description: clean(form.job_description),
+        job_description: form.job_description || jdText || null,
+        original_text: jdText || form.job_description || null,
         notes: clean(form.notes),
         source: parseNote ? "jd_parse" : "manual",
       };
@@ -249,12 +254,24 @@ function AddJobDialog({
             <Textarea value={form.job_description} onChange={(e) => set("job_description", e.target.value)} rows={5} placeholder="Full job description…" className="mt-2 text-[13px]" aria-label="Full job description" />
           ) : null}
         </div>
+        <fieldset className="rounded-xl border border-line p-3">
+          <legend className="px-1 text-sm font-semibold">Application documents</legend>
+          {library.isError && <ErrorState message={errorMessage(library.error)} onRetry={() => void library.refetch()} />}
+          <div className="grid gap-3 sm:grid-cols-2">
+            {documentKinds.map((kind) => <label key={kind} className="text-xs font-medium">{documentLabel[kind]}
+              <Select disabled={!library.isSuccess} value={selection[kind] ?? ""} onChange={(e) => setOverrides((s) => ({ ...s, [kind]: e.target.value || null }))}>
+                <option value="">No {documentLabel[kind].toLowerCase()}</option>
+                {library.data?.items?.filter((f) => f.kind === "library_" + kind).map((f) => <option value={f.id} key={f.id}>{f.filename}</option>)}
+              </Select>
+            </label>)}
+          </div>
+        </fieldset>
         <Field label="Notes" htmlFor="job-notes" hint="Context, contacts, salary range, anything worth remembering.">
           <Textarea id="job-notes" value={form.notes} onChange={(e) => set("notes", e.target.value)} rows={2} placeholder="Optional notes…" maxLength={20000} />
         </Field>
         <div className="flex justify-end gap-2 border-t border-line pt-3">
           <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button type="submit" variant="signal" size="sm" loading={saving} disabled={!form.company.trim() || !form.role.trim()}>
+          <Button type="submit" variant="signal" size="sm" loading={saving} disabled={!form.company.trim() || !form.role.trim() || !library.isSuccess}>
             <Plus className="h-3.5 w-3.5" /> Add application
           </Button>
         </div>
@@ -281,6 +298,14 @@ function DraftCard({
   const [body, setBody] = React.useState(draft.body ?? "");
   const [saving, setSaving] = React.useState(false);
   const [sendOpen, setSendOpen] = React.useState(false);
+  const files = useQuery({
+    queryKey: ["job", draft.job_application_id, "documents"],
+    queryFn: () => api.get<Attachment[]>(`/jobs/${draft.job_application_id}/attachments`),
+    enabled: sendOpen && !!draft.job_application_id,
+  });
+  const [chosen, setChosen] = React.useState<string[] | null>(null);
+  const defaultFiles = documentKinds.flatMap((kind) => files.data?.find((f) => f.kind === kind)?.id ?? []);
+  const attachmentIds = chosen ?? (draft.purpose === "application" ? defaultFiles : []);
   const [sending, setSending] = React.useState(false);
   const [markTaskDone, setMarkTaskDone] = React.useState(true);
   const [discarding, setDiscarding] = React.useState(false);
@@ -329,7 +354,8 @@ function DraftCard({
     if (sending) return;
     setSending(true);
     try {
-      await api.post<EmailDraft>(`/emails/${draft.id}/send`, { confirm: true, mark_task_done: markTaskDone });
+      await api.patch<EmailDraft>(`/emails/${draft.id}`, { to_email: to.trim(), subject: subject.trim(), body });
+      await api.post<EmailDraft>(`/emails/${draft.id}/send`, { confirm: true, mark_task_done: markTaskDone, attachment_ids: attachmentIds });
       toast.success(`Sent to ${to.trim()}.`);
       setSendOpen(false);
       await onChanged();
@@ -375,7 +401,7 @@ function DraftCard({
       {isDraft ? (
         <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
           <Button variant="outline" size="sm" loading={saving} onClick={() => void save()}><Save className="h-3.5 w-3.5" /> Save draft</Button>
-          <Button variant="signal" size="sm" disabled={!to.trim() || !subject.trim() || !body.trim()} onClick={() => setSendOpen(true)}>
+          <Button variant="signal" size="sm" disabled={!to.trim() || !subject.trim() || !body.trim()} onClick={() => { setChosen(null); setSendOpen(true); }}>
             <Send className="h-3.5 w-3.5" /> Review &amp; send…
           </Button>
           <span className="text-[11px] text-muted">Nothing sends until you confirm in the next step.</span>
@@ -391,7 +417,7 @@ function DraftCard({
         footer={
           <>
             <Button variant="outline" size="sm" disabled={sending} onClick={() => setSendOpen(false)}>Cancel</Button>
-            <Button variant="signal" size="sm" loading={sending} disabled={!canSend} onClick={() => void sendNow()}>
+            <Button variant="signal" size="sm" loading={sending} disabled={!canSend || (!!draft.job_application_id && !files.isSuccess)} onClick={() => void sendNow()}>
               <Send className="h-3.5 w-3.5" /> Send now
             </Button>
           </>
@@ -422,6 +448,16 @@ function DraftCard({
             </div>
             <div className="mt-3 max-h-[220px] overflow-y-auto whitespace-pre-wrap border-t border-line pt-3 text-[13px] leading-relaxed text-ink-2">{body || "—"}</div>
           </div>
+          {draft.job_application_id && <fieldset className="space-y-1 rounded-xl border border-line p-3">
+            <legend className="px-1 text-sm font-semibold">Attachments to send</legend>
+            {files.isError ? <ErrorState message={errorMessage(files.error)} onRetry={() => void files.refetch()} /> :
+              files.isPending ? <p>Loading files?</p> : files.data?.length ? files.data.map((f) => (
+                <label key={f.id} className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" disabled={sending} checked={attachmentIds.includes(f.id)}
+                    onChange={(e) => setChosen(e.target.checked ? [...attachmentIds, f.id] : attachmentIds.filter((id) => id !== f.id))} /> {f.filename}
+                </label>
+              )) : <p className="text-sm text-muted">No application files.</p>}
+          </fieldset>}
           {draft.task_id ? (
             <label className="flex items-center gap-2 text-[12.5px] text-ink-2">
               <input type="checkbox" checked={markTaskDone} onChange={(e) => setMarkTaskDone(e.target.checked)} className="h-3.5 w-3.5 accent-[var(--orange)]" />
@@ -450,8 +486,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
   const [moving, setMoving] = React.useState(false);
   const [note, setNote] = React.useState("");
   const [addingNote, setAddingNote] = React.useState(false);
-  const [resumeBusy, setResumeBusy] = React.useState(false);
-  const resumeRef = React.useRef<HTMLInputElement>(null);
+  const [section, setSection] = React.useState("Overview");
   const [purpose, setPurpose] = React.useState("follow_up");
   const [tone, setTone] = React.useState("professional");
   const [instructions, setInstructions] = React.useState("");
@@ -468,6 +503,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
   React.useEffect(() => {
     if (!job || loadedJobId.current === job.id) return;
     loadedJobId.current = job.id;
+    setSection("Overview");
     setStage(job.stage);
     setStageNote("");
     setNote("");
@@ -526,27 +562,6 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
     }
   }
 
-  async function uploadResume(file: File | undefined) {
-    if (!job || !file) return;
-    if (file.size > 15 * 1024 * 1024) {
-      toast.error("Resume must be 15 MB or smaller.");
-      return;
-    }
-    setResumeBusy(true);
-    try {
-      const fd = new FormData();
-      fd.append("file", file);
-      await api.upload<Attachment>(`/jobs/${job.id}/resume`, fd);
-      toast.success("Resume attached.");
-      await refreshJob();
-    } catch (err) {
-      toast.error(errorMessage(err));
-    } finally {
-      setResumeBusy(false);
-      if (resumeRef.current) resumeRef.current.value = "";
-    }
-  }
-
   async function saveDetails() {
     if (!job || savingDetails) return;
     if (details.recruiter_email.trim() && !/^\S+@\S+\.\S+$/.test(details.recruiter_email.trim())) {
@@ -560,7 +575,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
         recruiter_name: clean(details.recruiter_name),
         recruiter_email: clean(details.recruiter_email),
         application_link: clean(details.application_link),
-        job_description: clean(details.job_description),
+        job_description: details.job_description || null,
         notes: clean(details.notes),
         follow_up_at: fromDateTimeLocal(details.follow_up_at),
         interview_at: fromDateTimeLocal(details.interview_at),
@@ -634,7 +649,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
           <header className="shrink-0 border-b border-line px-5 pb-4 pt-4">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <div className="eyebrow flex items-center gap-1.5"><BriefcaseBusiness className="h-3.5 w-3.5" /> Application details</div>
+                <div className="eyebrow flex items-center gap-1.5"><BriefcaseBusiness className="h-3.5 w-3.5" /> Application workspace</div>
                 <h2 className="mt-1 truncate font-display text-[26px] leading-tight tracking-[-0.015em]">{job.role}</h2>
                 <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-2">
                   <span className="flex items-center gap-1.5 font-medium"><Building2 className="h-3.5 w-3.5 text-muted" /> {job.company}</span>
@@ -655,9 +670,23 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
             ) : null}
           </header>
 
+          <nav aria-label="Application workspace" className="flex shrink-0 gap-1 overflow-x-auto border-b border-line px-4">
+            {["Overview", "Documents", "Email drafts", "Timeline"].map((item) => (
+              <button type="button" key={item} aria-current={section === item ? "page" : undefined} onClick={() => setSection(item)}
+                className={cn("shrink-0 border-b-2 px-2 py-3 text-xs font-semibold", section === item ? "border-orange text-orange" : "border-transparent text-muted hover:text-ink")}>
+                {item}
+              </button>
+            ))}
+          </nav>
           <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
             <div className="space-y-6">
-              <section aria-label="Move stage">
+              {section === "Documents" && <>
+                <JobDocuments jobId={job.id} />
+                <Button variant="outline" size="sm" onClick={() => { setPurpose("application"); setSection("Email drafts"); }}>
+                  <Mail className="h-4 w-4" /> Prepare application email
+                </Button>
+              </>}
+              <section hidden={section !== "Overview"} aria-label="Move stage">
                 <div className="eyebrow mb-2">Pipeline</div>
                 <div className="flex flex-wrap items-end gap-2 rounded-xl border border-line bg-surface-2/45 p-3">
                   <div className="min-w-[160px] flex-1">
@@ -687,35 +716,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
                 </div>
               </section>
 
-              <section aria-label="Resume">
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <div className="eyebrow">Resume</div>
-                  <input ref={resumeRef} type="file" accept=".pdf,.doc,.docx,.txt,.rtf,.md" className="sr-only" onChange={(e) => void uploadResume(e.target.files?.[0])} aria-label="Choose resume file" />
-                  <Button variant="outline" size="sm" loading={resumeBusy} onClick={() => resumeRef.current?.click()}>
-                    <Upload className="h-3.5 w-3.5" /> {job.resume ? "Replace resume" : "Upload resume"}
-                  </Button>
-                </div>
-                {job.resume ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface-2/45 px-3 py-2.5">
-                    <span className="flex min-w-0 items-center gap-2">
-                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-pine-soft text-pine"><FileText className="h-4 w-4" /></span>
-                      <span className="min-w-0">
-                        <span className="block truncate text-[13px] font-medium text-ink">{job.resume.filename}</span>
-                        <span className="mono block text-[10.5px] text-muted">{formatBytes(job.resume.size_bytes)} · uploaded {relativeTime(job.resume.created_at)}</span>
-                      </span>
-                    </span>
-                    <a href={attachmentUrl(job.resume.id)} className="inline-flex items-center gap-1.5 rounded-full border border-line-strong bg-surface px-3 py-1.5 text-[12px] font-medium text-ink-2 hover:bg-surface-2">
-                      <Download className="h-3.5 w-3.5" /> Download
-                    </a>
-                  </div>
-                ) : (
-                  <div className="rounded-xl border border-dashed border-line-strong/80 px-3 py-4 text-center text-[12.5px] text-muted">
-                    No resume attached yet. PDF, DOCX or TXT up to 15 MB. It stays in your local database and uploads folder.
-                  </div>
-                )}
-              </section>
-
-              <section aria-label="Application details">
+              <section hidden={section !== "Overview"} aria-label="Application details">
                 <div className="mb-2 eyebrow">Details</div>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <Field label="Location" htmlFor="jd-location"><Input id="jd-location" value={details.location} onChange={(e) => setDetails((d) => ({ ...d, location: e.target.value }))} /></Field>
@@ -736,12 +737,16 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
                     ) : null}
                   </div>
                 </div>
+                {job.original_text && <details className="mt-3 rounded-xl border border-line px-3 py-2">
+                  <summary className="cursor-pointer text-sm font-medium">Context</summary>
+                  <div className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words text-sm text-ink-2">{job.original_text}</div>
+                </details>}
                 <div className="mt-3 flex justify-end">
                   <Button variant="outline" size="sm" loading={savingDetails} onClick={() => void saveDetails()}><Save className="h-3.5 w-3.5" /> Save details</Button>
                 </div>
               </section>
 
-              <section aria-label="Email drafts">
+              <section hidden={section !== "Email drafts"} aria-label="Email drafts">
                 <div className="mb-2 flex flex-wrap items-end justify-between gap-2">
                   <div><div className="eyebrow">Grounded drafts</div><h3 className="mt-0.5 font-display text-[21px] tracking-tight">Emails for this role</h3></div>
                   <span className="mono text-[10px] uppercase tracking-[0.12em] text-muted">{drafts.length} draft{drafts.length === 1 ? "" : "s"}</span>
@@ -768,7 +773,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
                 )}
               </section>
 
-              <section aria-label="Add a note">
+              <section hidden={section !== "Timeline"} aria-label="Add a note">
                 <div className="mb-2 eyebrow">Add a note</div>
                 <div className="flex items-start gap-2">
                   <Textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} placeholder="What happened? A call, feedback, a next step…" aria-label="New note" />
@@ -776,7 +781,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
                 </div>
               </section>
 
-              <section aria-label="Application activity">
+              <section hidden={section !== "Timeline"} aria-label="Application activity">
                 <div className="mb-2 flex items-center gap-1.5 eyebrow"><History className="h-3.5 w-3.5" /> Activity</div>
                 {job.events.length === 0 ? (
                   <p className="text-[12.5px] text-muted">No activity recorded yet.</p>
@@ -811,7 +816,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
         title="Move this application to Trash?"
-        description={<><span className="font-medium text-ink">{job?.company} — {job?.role}</span>, its stage history, resume and drafts will move to Trash. You can restore it for 30 days. Linked tasks stay in your task list.</>}
+        description={<><span className="font-medium text-ink">{job?.company} — {job?.role}</span>, its stage history, documents and drafts will move to Trash. You can restore it for 30 days. Linked tasks stay in your task list.</>}
         confirmLabel="Move to Trash"
         loading={deleting}
         onConfirm={deleteJob}
@@ -890,7 +895,7 @@ export default function JobsPage() {
         <div>
           <div className="eyebrow flex items-center gap-2"><BriefcaseBusiness className="h-3.5 w-3.5 text-orange" /> Pipeline ledger</div>
           <h1 className="mt-1 font-display text-[36px] leading-[1.05] tracking-[-0.025em] sm:text-[42px]">Job Applications</h1>
-          <p className="mt-2 max-w-2xl text-[14px] leading-relaxed text-muted">Eight stages from first look to offer. Keep the résumé, notes, follow-up dates and outreach emails grounded in one place.</p>
+          <p className="mt-2 max-w-2xl text-[14px] leading-relaxed text-muted">Open an application to manage its resumes, cover letters, interview dates, and email drafts.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="hidden items-end gap-5 md:flex">
@@ -901,6 +906,8 @@ export default function JobsPage() {
           <Button variant="signal" size="sm" onClick={() => setAddOpen(true)}><Plus className="h-3.5 w-3.5" /> Add application</Button>
         </div>
       </header>
+
+      <DocumentLibrary />
 
       <div className="card flex flex-wrap items-center gap-2 p-2.5 sm:p-3">
         <div className="relative min-w-[220px] flex-1 sm:max-w-[360px]">

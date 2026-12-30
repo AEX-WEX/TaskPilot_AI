@@ -159,6 +159,8 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
     { href: "/settings", label: "Settings", icon: Settings },
   ];
 
+  const [categoriesOpen, setCategoriesOpen] = React.useState(true);
+  const categoryListId = React.useId();
   const cats = (categories.data ?? []).slice(0, 9);
 
   return (
@@ -194,12 +196,15 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         <div className="space-y-0.5">{main.map((item) => <NavLink key={item.href} item={item} active={isActive(item.href)} onNavigate={onNavigate} />)}</div>
 
         <div className="mt-5 flex items-center justify-between px-2.5">
-          <span className="eyebrow">Categories</span>
+          <button type="button" aria-expanded={categoriesOpen} aria-controls={categoryListId}
+            onClick={() => setCategoriesOpen(!categoriesOpen)} className="eyebrow flex items-center gap-1.5 py-1 hover:text-ink">
+            <ChevronRight aria-hidden className={cn("h-3 w-3 transition-transform", categoriesOpen && "rotate-90")} /> Categories
+          </button>
           <Link href="/categories" onClick={onNavigate} className="text-[11px] font-medium text-muted hover:text-orange">
             Manage
           </Link>
         </div>
-        <div className="mt-1.5 space-y-0.5">
+        <div id={categoryListId} hidden={!categoriesOpen} className="mt-1.5 space-y-0.5">
           {cats.map((c) => {
             const href = `/categories/${c.slug}`;
             const active = pathname === href;

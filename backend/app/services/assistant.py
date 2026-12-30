@@ -11,6 +11,7 @@ from langgraph.types import Command
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.pipeline import looks_like_pasted_post
 from app.core.config import settings
 from app.core.errors import BadRequestError, ConflictError, NotFoundError
 from app.core.logging import get_logger
@@ -251,14 +252,14 @@ async def _run_graph(db: AsyncSession, user: User, conversation: AssistantConver
 
 async def send_message(
     db: AsyncSession, user: User, conv: AssistantConversation, content: str, timezone: str | None = None,
-    task_ids: list[uuid.UUID] | None = None,
+    task_ids: list[uuid.UUID] | None = None, pasted: bool = False,
 ) -> dict:
     conv_id = conv.id
     if conv_id in _runs:
         raise ConflictError("I'm still working on your last message. Wait for it or press Stop.", code="reply_in_progress")
     _runs[conv_id] = _Run()
     try:
-        return await _send_message(db, user, conv, content, timezone, task_ids or [])
+        return await _send_message(db, user, conv, content, timezone, task_ids or [], pasted)
     finally:
         _runs.pop(conv_id, None)
 
@@ -271,7 +272,7 @@ def _history_text(message: AssistantMessage) -> str:
 
 
 async def _send_message(
-    db: AsyncSession, user: User, conv: AssistantConversation, content: str, timezone: str | None, task_ids: list[uuid.UUID],
+    db: AsyncSession, user: User, conv: AssistantConversation, content: str, timezone: str | None, task_ids: list[uuid.UUID], pasted: bool = False,
 ) -> dict:
     text = " ".join((content or "").split()) if len(content or "") < 200 else (content or "").strip()
     if not text:
@@ -290,7 +291,7 @@ async def _send_message(
     first_user_message = not any(m.role == "user" for m in history_rows)
 
     user_msg = AssistantMessage(
-        conversation_id=conv.id, user_id=user.id, role="user", content=content.strip()[:6000],
+        conversation_id=conv.id, user_id=user.id, role="user", content=content[:6000],
         meta={"attached_tasks": attached} if attached else None,
     )
     db.add(user_msg)
@@ -303,9 +304,10 @@ async def _send_message(
     conv_id, user_id_saved, user_msg_id = conv.id, user.id, user_msg.id
 
     tz = timezone or user.timezone or "UTC"
+    pasted_text = content if pasted or looks_like_pasted_post(content) else (pending or {}).get("pasted_text")
     state_in = {
         **_FRESH_TURN, "selected_task_ids": [t["id"] for t in attached],
-        "message": content.strip(), "timezone": tz, "now": now.isoformat(), "history": history[-6:],
+        "message": content, "pasted_text": pasted_text, "timezone": tz, "now": now.isoformat(), "history": history[-6:],
     }
     try:
         result = await _run_graph(db, user, conv, state_in)

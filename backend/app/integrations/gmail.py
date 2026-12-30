@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import email.message
+import mimetypes
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -24,7 +25,8 @@ from app.core.errors import BadRequestError, NotFoundError, ProviderUnavailableE
 from app.core.logging import get_logger
 from app.core.timeutil import ensure_utc, utcnow
 from app.models.job import EmailDraft, GmailCredential, JobApplication, JobApplicationEvent
-from app.models.task import Task
+from app.services import attachments
+from app.models.task import Attachment, Task
 from app.models.user import User
 
 log = get_logger("integrations.gmail")
@@ -203,17 +205,21 @@ async def _valid_access_token(db: AsyncSession, user: User, cred: GmailCredentia
     return access
 
 
-def _encode_message(sender: str, to: str, subject: str, body: str) -> str:
+def _encode_message(sender: str, to: str, subject: str, body: str, files: list[Attachment] | None = None) -> str:
     msg = email.message.EmailMessage()
     msg["From"] = sender
     msg["To"] = to
     msg["Subject"] = subject
     msg.set_content(body)
+    for file in files or []:
+        mime = mimetypes.guess_type(file.filename)[0] or "application/octet-stream"
+        major, minor = mime.split("/", 1)
+        msg.add_attachment(attachments.resolve_file(file).read_bytes(), maintype=major, subtype=minor, filename=file.filename)
     raw = msg.as_bytes()
     return base64.urlsafe_b64encode(raw).decode("ascii")
 
 
-async def send_draft_via_gmail(db: AsyncSession, user: User, draft: EmailDraft, *, mark_task_done: bool = True) -> EmailDraft:
+async def send_draft_via_gmail(db: AsyncSession, user: User, draft: EmailDraft, *, mark_task_done: bool = True, attachment_ids: list[uuid.UUID] | None = None) -> EmailDraft:
     """Send an existing draft through Gmail. Caller MUST have verified explicit user confirmation."""
     if draft.status == "sent":
         raise BadRequestError("This draft was already sent.", code="draft_already_sent")
@@ -231,7 +237,15 @@ async def send_draft_via_gmail(db: AsyncSession, user: User, draft: EmailDraft, 
         raise BadRequestError("Connect your Gmail account first.", code="gmail_not_connected")
     access = await _valid_access_token(db, user, cred)
     sender = cred.email or user.email
-    payload = {"raw": _encode_message(sender, str(draft.to_email), draft.subject, draft.body)}
+    files = []
+    for file_id in dict.fromkeys(attachment_ids or []):
+        file = await attachments.get_attachment_or_404(db, user, file_id)
+        if not draft.job_application_id or file.job_application_id != draft.job_application_id:
+            raise BadRequestError("Choose files from this application.")
+        files.append(file)
+    if sum(file.size_bytes for file in files) > 25_000_000:
+        raise BadRequestError("Selected attachments exceed 25 MB.")
+    payload = {"raw": _encode_message(sender, str(draft.to_email), draft.subject, draft.body, files)}
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
             resp = await client.post(

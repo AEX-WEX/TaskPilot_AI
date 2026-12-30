@@ -55,6 +55,14 @@ class JobApplicationEvent(Base, UUIDPk):
     application: Mapped[JobApplication] = relationship("JobApplication", back_populates="events")
 
 
+class DocumentDefault(Base):
+    __tablename__ = "job_document_defaults"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(24), primary_key=True)
+    attachment_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("attachments.id", ondelete="CASCADE"))
+
+
 class EmailDraft(Base, UUIDPk, TimestampMixin):
     __tablename__ = "email_drafts"
 

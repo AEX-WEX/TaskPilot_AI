@@ -47,6 +47,7 @@ async def export_user_data(db: AsyncSession, user: User) -> dict:
             "id": str(t.id),
             "title": t.title,
             "description": t.description,
+            "original_text": (t.ai_meta or {}).get("original_text"),
             "notes": t.notes,
             "status": t.status,
             "category_slug": cat.slug if cat else None,
@@ -99,6 +100,7 @@ async def export_user_data(db: AsyncSession, user: User) -> dict:
             {
                 "id": str(j.id), "company": j.company, "role": j.role, "stage": j.stage,
                 "recruiter_name": j.recruiter_name, "recruiter_email": j.recruiter_email,
+                "original_text": (j.ai_meta or {}).get("original_text"),
                 "job_description": j.job_description, "application_link": j.application_link,
                 "location": j.location, "applied_at": iso(j.applied_at), "follow_up_at": iso(j.follow_up_at),
                 "interview_at": iso(j.interview_at), "notes": j.notes, "position": j.position, "source": j.source,
@@ -231,6 +233,7 @@ async def import_user_data(db: AsyncSession, user: User, data: dict, *, mode: st
             user_id=user.id, company=company, role=role, stage=stage,
             recruiter_name=(str(raw["recruiter_name"])[:160] if raw.get("recruiter_name") else None),
             recruiter_email=(str(raw["recruiter_email"])[:320] if raw.get("recruiter_email") else None),
+            ai_meta={"original_text": raw["original_text"][:40000]} if isinstance(raw.get("original_text"), str) else None,
             job_description=raw.get("job_description"), application_link=raw.get("application_link"),
             location=(str(raw["location"])[:160] if raw.get("location") else None),
             applied_at=_dt(raw.get("applied_at")), follow_up_at=_dt(raw.get("follow_up_at")),
@@ -270,7 +273,7 @@ async def import_user_data(db: AsyncSession, user: User, data: dict, *, mode: st
         rec = raw.get("recurrence") if isinstance(raw.get("recurrence"), dict) else None
         return {
             "title": " ".join(str(raw.get("title") or "").split())[:300],
-            "description": (str(raw["description"])[:5000] if raw.get("description") else None),
+            "description": (str(raw["description"])[:6000] if raw.get("description") else None),
             "notes": (str(raw["notes"])[:50000] if raw.get("notes") else None),
             "status": status,
             "category": cat,
@@ -309,6 +312,7 @@ async def import_user_data(db: AsyncSession, user: User, data: dict, *, mode: st
             title=f["title"],
             description=f["description"] if parent is None else (f["description"] or None),
             notes=f["notes"],
+            ai_meta={"original_text": raw["original_text"][:6000]} if isinstance(raw.get("original_text"), str) else None,
             status=f["status"],
             category_id=(parent.category_id if parent is not None else (f["category"].id if f["category"] else None)),
             category_source=parent.category_source if parent is not None else f["category_source"],

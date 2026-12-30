@@ -39,6 +39,7 @@ log = get_logger("graphs.task")
 
 class AgentState(TypedDict, total=False):
     message: str
+    pasted_text: str | None
     timezone: str
     now: str
     intent: str
@@ -631,13 +632,19 @@ def route_after_planning(state: AgentState) -> str:
 async def human_approval(state: AgentState) -> dict:
     """Pauses the graph with interrupt(); resumes with {"approved": bool, "edits": {...}}."""
     plan = state.get("plan") or {}
+    pasted_text = state.get("pasted_text")
+    actions = []
+    for action in plan.get("actions") or []:
+        item = {**action, "label": action.get("label") or pipeline.plan_action_label(action)}
+        if pasted_text and action.get("type") == "create_task":
+            item["description"] = pasted_text
+        actions.append(item)
     payload = {
         "type": "approval_request",
+        "pasted_text": pasted_text,
         "title": plan.get("title") or "Approve plan",
         "summary": plan.get("summary") or "",
-        "actions": [
-            {**a, "label": a.get("label") or pipeline.plan_action_label(a)} for a in (plan.get("actions") or [])
-        ],
+        "actions": actions,
         "warnings": plan.get("warnings") or [],
     }
     decision = interrupt(payload)
@@ -680,6 +687,7 @@ async def execute_actions(state: AgentState, config) -> dict:
     remove = edits.get("remove") if isinstance(edits.get("remove"), list) else []
     results, errors = await pipeline.execute_plan_actions(
         db, user, actions, categories=cats, now=now, edits={"remove": remove},
+        original_text=state.get("pasted_text") or state.get("message"), pasted=bool(state.get("pasted_text")),
     )
     stage["errors"] = [{"provider": "execution", "kind": "error", "message": e} for e in errors]
     done = [r for r in results if r.get("status") == "done"]

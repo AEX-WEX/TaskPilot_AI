@@ -74,6 +74,8 @@ async def test_pasted_post_becomes_one_proposal_without_ai(client, user):
     assert await _titles(client) == []
     await _decide(client, body, approved=True)
     assert len(await _titles(client)) == 1
+    task = (await client.get(f"{API}/tasks")).json()["items"][0]
+    assert task["description"] == task["ai_meta"]["original_text"] == POST
 
 
 async def test_quick_capture_keeps_exactly_the_tasks_the_model_found(client, model):
@@ -97,6 +99,8 @@ async def test_correcting_a_proposal_replaces_it(client, model):
     assert second["pending_approval"]["title"] == "Create 1 task"
     await _decide(client, second, approved=True)
     assert await _titles(client) == ["Fill in the form"]
+    task = (await client.get(f"{API}/tasks")).json()["items"][0]
+    assert task["ai_meta"]["original_text"] == POST
 
 
 async def test_delete_goes_to_trash_only_after_approval_and_can_be_narrowed(client, model):

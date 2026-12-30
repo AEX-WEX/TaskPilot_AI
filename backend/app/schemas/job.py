@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
@@ -32,7 +32,20 @@ class AttachmentRef(BaseModel):
     created_at: datetime
 
 
+class DocumentLibraryOut(BaseModel):
+    items: list[AttachmentRef]
+    defaults: dict[str, uuid.UUID]
+
+
+class DocumentVersionIn(BaseModel):
+    format: Literal["docx", "pdf"] = "docx"
+    name: str = Field(min_length=1, max_length=180)
+    text: str = Field(min_length=1, max_length=60000)
+
+
 class JobApplicationCreate(BaseModel):
+    document_selection: dict[Literal["resume", "cover_letter"], uuid.UUID | None] | None = None
+    original_text: str | None = Field(default=None, max_length=40000)
     company: str = Field(min_length=1, max_length=200)
     role: str = Field(min_length=1, max_length=200)
     stage: str = "to_apply"
@@ -120,6 +133,7 @@ class JobApplicationOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     events: list[JobEventOut] = Field(default_factory=list)
+    original_text: str | None = None
     resume: AttachmentRef | None = None
     linked_tasks_count: int = 0
     follow_up_overdue: bool = False
@@ -186,6 +200,7 @@ class EmailDraftUpdate(BaseModel):
 
 
 class EmailSendIn(BaseModel):
+    attachment_ids: list[uuid.UUID] = Field(default_factory=list, max_length=30)
     confirm: bool = False
     mark_task_done: bool = True
 

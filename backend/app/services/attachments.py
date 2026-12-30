@@ -45,6 +45,12 @@ def _extract_text(raw: bytes, ext: str) -> str | None:
                     break
             out = "\n\n".join(parts).strip()
             return out[:MAX_EXTRACT_CHARS] or None
+        if ext == ".docx":
+            from docx import Document
+            doc = Document(io.BytesIO(raw))
+            lines = [p.text for p in doc.paragraphs]
+            lines.extend("  ".join(cell.text for cell in row.cells) for table in doc.tables for row in table.rows)
+            return "\n".join(lines)[:MAX_EXTRACT_CHARS] or None
         if ext in {".txt", ".md", ".markdown", ".csv", ".json"}:
             text = raw.decode("utf-8", errors="replace").strip()
             return text[:MAX_EXTRACT_CHARS] or None
@@ -62,13 +68,14 @@ async def save_upload(
     task_id: uuid.UUID | None = None,
     job_application_id: uuid.UUID | None = None,
     extract_text: bool = False,
+    source_text: str | None = None,
 ) -> Attachment:
     filename = _safe_name(file.filename or "file")
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
         raise BadRequestError(f"File type '{ext or 'unknown'}' is not allowed.", code="unsupported_file_type")
-    if kind == "resume" and ext not in RESUME_EXTENSIONS:
-        raise BadRequestError("Resumes must be PDF, TXT, MD, DOC or DOCX files.", code="unsupported_resume_type")
+    if kind in {"resume", "library_resume", "library_cover_letter"} and ext not in RESUME_EXTENSIONS:
+        raise BadRequestError("Documents must be PDF, TXT, MD, DOC or DOCX files.", code="unsupported_resume_type")
     limit = int(settings.max_upload_mb) * 1024 * 1024
     chunks: list[bytes] = []
     size = 0
@@ -91,7 +98,9 @@ async def save_upload(
     target = subdir / stored_name
     target.write_bytes(raw)
 
-    extracted = _extract_text(raw, ext) if (extract_text or ext == ".pdf" or ext in {".txt", ".md"}) else None
+    extracted = source_text
+    if extracted is None and (extract_text or ext in {".pdf", ".txt", ".md"}):
+        extracted = _extract_text(raw, ext)
     att = Attachment(
         user_id=user.id,
         task_id=task_id,
@@ -100,7 +109,7 @@ async def save_upload(
         stored_path=f"{user.id}/{stored_name}",
         content_type=file.content_type or "application/octet-stream",
         size_bytes=size,
-        kind=kind if kind in {"resume", "task", "jd", "other"} else "other",
+        kind=kind if kind in {"resume", "task", "jd", "cover_letter", "portfolio", "other", "library_resume", "library_cover_letter"} else "other",
         extracted_text=extracted,
     )
     db.add(att)

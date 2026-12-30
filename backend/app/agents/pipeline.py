@@ -651,6 +651,8 @@ async def persist_drafts(
     categories: list[Category],
     now: datetime,
     source: str = "nl",
+    pasted: bool = False,
+    original_text: str | None = None,
     meta: dict | None = None,
     commit: bool = True,
 ) -> list[Task]:
@@ -687,7 +689,7 @@ async def persist_drafts(
         task = await task_service.insert_task(
             db, user,
             title=d["title"],
-            description=d.get("description") or None,
+            description=original_text if pasted else d.get("description") or None,
             category=cat,
             category_source=d.get("category_source") if d.get("category_source") in ("ai", "rule") else "rule",
             category_override=False,
@@ -704,6 +706,7 @@ async def persist_drafts(
             depends_on=dep_ids,
             source=source,
             ai_meta={
+                "original_text": original_text,
                 "capture": {
                     "provider": meta.get("provider"), "used_ai": bool(meta.get("used_ai")),
                     "due_phrase": d.get("due_phrase"), "source_phrase": d.get("source_phrase"),
@@ -759,6 +762,7 @@ async def run_capture(
     tz_name: str | None = None,
     use_ai: bool = True,
     source: str = "nl",
+    pasted: bool = False,
 ) -> tuple[list[Task], list[dict], dict]:
     """Full ingest pipeline (used by quick capture). Returns (tasks, serialized, meta)."""
     from app.services import tasks as task_service
@@ -785,7 +789,7 @@ async def run_capture(
         "errors": (extract_meta.get("errors") or []) + (cls_meta.get("errors") or []) + (pri_meta.get("errors") or []),
         "stages": {"extract": extract_meta, "classify": cls_meta, "priority": pri_meta},
     }
-    tasks = await persist_drafts(db, user, drafts, categories=categories, now=now, source=source, meta=meta)
+    tasks = await persist_drafts(db, user, drafts, categories=categories, now=now, source=source, meta=meta, original_text=text, pasted=pasted or looks_like_pasted_post(text))
     serialized = await task_service.serialize_tasks(db, user.id, tasks, now=now)
     meta["drafts"] = drafts
     return tasks, [s.model_dump(mode="json") for s in serialized], meta
@@ -943,6 +947,8 @@ async def execute_plan_actions(
     categories: list[Category],
     now: datetime,
     edits: dict | None = None,
+    original_text: str | None = None,
+    pasted: bool = False,
 ) -> tuple[list[dict], list[str]]:
     """Execute approved plan actions. Returns (results, errors)."""
     from app.services import tasks as task_service
@@ -970,7 +976,7 @@ async def execute_plan_actions(
                 cat = by_slug.get(action.get("category_slug") or "")
                 task = await task_service.insert_task(
                     db, user, title=action.get("title") or "New task",
-                    description=action.get("description"),
+                    description=original_text if pasted else action.get("description"),
                     category=cat, category_source="user" if cat else None, category_override=bool(cat),
                     priority=action.get("priority") if action.get("priority") is not None else None,
                     priority_override=action.get("priority") is not None,
@@ -979,7 +985,7 @@ async def execute_plan_actions(
                     tags=action.get("tags") or [],
                     recurrence=_recurrence_from(action.get("recurrence_freq"), None),
                     depends_on=[created[action["after_action"]]] if action.get("after_action") in created else None,
-                    source="ai", ai_meta={"plan_action": True, "reason": action.get("reason")},
+                    source="ai", ai_meta={"original_text": original_text, "plan_action": True, "reason": action.get("reason")},
                     now=now, commit=False,
                     activity_detail="Created from an approved plan.",
                 )

@@ -405,7 +405,26 @@ async def test_sending_requires_explicit_confirmation_and_gmail(client, user, mo
     linked = (await client.post(f"{API}/emails/generate", json={"task_id": task["id"], "job_application_id": job["id"], "purpose": "follow_up"})).json()
     assert (await client.get(f"{API}/jobs/{job['id']}")).json()["linked_tasks_count"] == 1
 
-    sent = await client.post(f"{API}/emails/{linked['id']}/send", json={"confirm": True, "mark_task_done": False})
+    letter = await client.post(f"{API}/jobs/{job['id']}/attachments?kind=cover_letter",
+                               files={"file": ("letter.txt", b"Dear recruiter", "text/plain")})
+    original_id = letter.json()["id"]
+    edited = "Dear hiring team,\n\n" + "Experience with Python & SQL.\n" * 80 + "Best regards, Alex"
+    result = await client.post(f"{API}/jobs/documents/{original_id}/versions", json={
+        "name": "Tailored letter", "text": edited, "format": "pdf",
+    })
+    assert result.status_code == 201, result.text
+    letter_id = result.json()["id"]
+    assert (await client.get(f"{API}/jobs/documents/{letter_id}/text")).json()["text"] == edited
+    assert (await client.get(f"{API}/tasks/attachments/{original_id}/download")).content == b"Dear recruiter"
+    pdf_bytes = (await client.get(f"{API}/tasks/attachments/{letter_id}/download")).content
+    from io import BytesIO
+    from pypdf import PdfReader
+    pages = PdfReader(BytesIO(pdf_bytes)).pages
+    assert len(pages) > 1
+    assert "Best regards, Alex" in pages[-1].extract_text()
+    sent = await client.post(f"{API}/emails/{linked['id']}/send", json={
+        "confirm": True, "mark_task_done": False, "attachment_ids": [letter_id],
+    })
     assert sent.status_code == 200, sent.text
     sb = sent.json()
     assert sb["status"] == "sent" and sb["sent_at"] is not None
@@ -414,7 +433,15 @@ async def test_sending_requires_explicit_confirmation_and_gmail(client, user, mo
     req = sent_requests[0]
     assert req["url"].endswith("/gmail/v1/users/me/messages/send")
     assert req["headers"]["Authorization"] == "Bearer fake-access-token"
-    assert req["json"]["raw"]
+    import base64
+    from email import policy
+    from email.parser import BytesParser
+
+    mime = BytesParser(policy=policy.default).parsebytes(base64.urlsafe_b64decode(req["json"]["raw"]))
+    attachment, = mime.iter_attachments()
+    assert attachment.get_filename() == "Tailored letter.pdf"
+    assert attachment.get_content_type() == "application/pdf"
+    assert attachment.get_payload(decode=True) == pdf_bytes
     # Task was NOT completed because mark_task_done=False, but the task link survived.
     assert (await client.get(f"{API}/tasks/{task['id']}")).json()["status"] == "active"
     assert (await client.get(f"{API}/emails/{linked['id']}")).json()["task_id"] == task["id"]
@@ -489,3 +516,59 @@ async def test_follow_up_and_interview_reminders_are_created_and_delivered(clien
     # Unknown notification id is rejected cleanly.
     assert (await client.post(f"{API}/notifications/00000000-0000-0000-0000-000000000000/read")).status_code == 400
     _ = soon
+
+
+async def test_application_documents_keep_versions_and_belong_to_one_job(client, user):
+    original = "  Engineer role\n\n    Apply by Friday.  "
+    job = await _job(client, job_description=original)
+    updated = await client.patch(f"{API}/jobs/{job['id']}", json={"job_description": "Updated role"})
+    assert updated.json()["original_text"] == original
+    other = await _job(client, company="Another company")
+    path = f"{API}/jobs/{job['id']}/attachments"
+    ids = []
+    for content in [b"First letter", b"Revised letter"]:
+        saved = await client.post(path, params={"kind": "cover_letter"}, files={"file": ("letter.txt", content, "text/plain")})
+        assert saved.status_code == 201, saved.text
+        assert saved.json()["kind"] == "cover_letter"
+        ids.append(saved.json()["id"])
+    assert {item["id"] for item in (await client.get(path)).json()} == set(ids)
+    assert (await client.get(f"{API}/jobs/{other['id']}/attachments")).json() == []
+    attachment = f"{API}/tasks/attachments/{ids[0]}"
+    assert (await client.get(f"{attachment}/download")).content == b"First letter"
+    assert (await client.delete(attachment)).status_code == 204
+    assert [item["id"] for item in (await client.get(path)).json()] == ids[1:]
+
+
+async def test_library_defaults_edits_and_application_copies(client, user):
+    library = f"{API}/jobs/documents"
+    async def upload(kind, filename):
+        res = await client.post(library, params={"kind": kind}, files={"file": (filename, b"Original text", "text/plain")})
+        assert res.status_code == 201, res.text
+        return res.json()["id"]
+
+    first = await upload("resume", "general.txt")
+    second = await upload("resume", "technical.txt")
+    letter = await upload("cover_letter", "intro.txt")
+    assert (await client.get(library)).json()["defaults"] == {"resume": first, "cover_letter": letter}
+    assert (await client.put(f"{library}/{second}/default")).status_code == 204
+    version = (await client.post(f"{library}/{letter}/versions", json={"name": "Tailored letter", "text": "Dear team,\nMy new letter."})).json()
+    assert version["filename"] == "Tailored letter.docx"
+    assert (await client.get(f"{library}/{version['id']}/text")).json()["text"] == "Dear team,\nMy new letter."
+    await client.put(f"{library}/{version['id']}/default")
+    job = await _job(client)
+    files = (await client.get(f"{API}/jobs/{job['id']}/attachments")).json()
+    assert {f["filename"] for f in files} == {"technical.txt", "Tailored letter.docx"}
+    assert job["resume"]["id"] != second
+    await client.delete(f"{API}/tasks/attachments/{second}")
+    assert (await client.get(f"{API}/tasks/attachments/{job['resume']['id']}/download")).content == b"Original text"
+    another = await _job(client, document_selection={"resume": None, "cover_letter": letter})
+    files = (await client.get(f"{API}/jobs/{another['id']}/attachments")).json()
+    assert [f["filename"] for f in files] == ["intro.txt"]
+    async with _make_client() as foreign:
+        await signup(foreign, email="document-owner@example.com")
+        assert (await foreign.get(f"{library}/{letter}/text")).status_code == 404
+        assert (await foreign.get(library)).json()["items"] == []
+        refused = await foreign.post(f"{API}/jobs", json={"company": "Other", "role": "Engineer",
+                                     "document_selection": {"cover_letter": letter}})
+        assert refused.status_code == 400
+        assert (await foreign.get(f"{API}/jobs")).json()["total"] == 0

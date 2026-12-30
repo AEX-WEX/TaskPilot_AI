@@ -40,6 +40,7 @@ export function QuickAdd() {
 
   // quick-task fields
   const [title, setTitle] = React.useState("");
+  const [taskDescription, setTaskDescription] = React.useState("");
   const [priority, setPriority] = React.useState<string>("auto");
   const [categoryId, setCategoryId] = React.useState<string>("");
   const [due, setDue] = React.useState("");
@@ -48,6 +49,7 @@ export function QuickAdd() {
 
   const refresh = useRefreshTasks();
   const categories = useCategories();
+  const pasted = React.useRef(false);
   const areaRef = React.useRef<HTMLTextAreaElement>(null);
   const titleRef = React.useRef<HTMLInputElement>(null);
 
@@ -64,9 +66,10 @@ export function QuickAdd() {
   }, [open, mode]);
 
   const capture = useMutation<CaptureOut, Error, string>({
-    mutationFn: (value) => api.post<CaptureOut>("/assistant/capture", { text: value, timezone: browserTimezone() }),
+    mutationFn: (value) => api.post<CaptureOut>("/assistant/capture", { text: value, pasted: pasted.current, timezone: browserTimezone() }),
     onSuccess: (data, value) => {
       setResult(data);
+      pasted.current = false;
       setText("");
       refresh();
       if (data.created.length === 0) {
@@ -82,6 +85,7 @@ export function QuickAdd() {
   const create = useMutation<Task, Error, void>({
     mutationFn: () => {
       const payload: Record<string, unknown> = { title: title.trim() };
+      if (taskDescription) payload.description = taskDescription;
       if (priority !== "auto") payload.priority = Number(priority);
       if (categoryId) payload.category_id = categoryId;
       const dueIso = due ? fromDateTimeLocal(due) : null;
@@ -98,6 +102,7 @@ export function QuickAdd() {
       refresh();
       toast.success(`Added “${task.title}”${task.priority_override ? "" : ` · ${task.priority_code} ${task.priority_label}`}.`);
       setTitle("");
+      setTaskDescription("");
       setDue("");
       setTags("");
       setEstimate("");
@@ -110,7 +115,7 @@ export function QuickAdd() {
     e?.preventDefault();
     const value = text.trim();
     if (value.length < 2 || capture.isPending) return;
-    capture.mutate(value);
+    capture.mutate(text);
   }
 
   function submitTask(e?: React.FormEvent) {
@@ -155,7 +160,8 @@ export function QuickAdd() {
             <Textarea
               ref={areaRef}
               value={text}
-              onChange={(e) => setText(e.target.value)}
+              onPaste={() => { pasted.current = true; }}
+              onChange={(e) => { if (!e.target.value) pasted.current = false; setText(e.target.value); }}
               onKeyDown={(e) => {
                 if ((e.metaKey || e.ctrlKey) && e.key === "Enter") submitCapture();
               }}
@@ -247,6 +253,10 @@ export function QuickAdd() {
               maxLength={300}
               className="h-10 text-[15px]"
             />
+          </Field>
+          <Field label="Description" htmlFor="quick-description">
+            <Textarea id="quick-description" value={taskDescription} onChange={(e) => setTaskDescription(e.target.value)}
+              rows={3} maxLength={6000} placeholder="Paste the original text or add details" />
           </Field>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Priority" htmlFor="qa-priority" hint="Leave on Auto and the priority engine decides — you can override later.">

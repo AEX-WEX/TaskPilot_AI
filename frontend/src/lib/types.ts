@@ -402,6 +402,7 @@ export interface JobApplication {
   created_at: string;
   updated_at: string;
   events: JobEvent[];
+  original_text?: string | null;
   resume: Attachment | null;
   linked_tasks_count: number;
   follow_up_overdue: boolean;

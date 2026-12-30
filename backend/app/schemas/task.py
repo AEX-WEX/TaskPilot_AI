@@ -149,7 +149,7 @@ class RecurrenceIn(BaseModel):
 
 class TaskCreate(BaseModel):
     title: str = Field(min_length=1, max_length=300)
-    description: str | None = Field(default=None, max_length=5000)
+    description: str | None = Field(default=None, max_length=6000)
     notes: str | None = Field(default=None, max_length=50000)
     category_id: uuid.UUID | None = None
     priority: int | None = Field(default=None, ge=0, le=3)
@@ -182,7 +182,7 @@ class TaskCreate(BaseModel):
 
 class TaskUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=300)
-    description: str | None = Field(default=None, max_length=5000)
+    description: str | None = Field(default=None, max_length=6000)
     notes: str | None = Field(default=None, max_length=50000)
     category_id: uuid.UUID | None = None
     priority: int | None = Field(default=None, ge=0, le=3)

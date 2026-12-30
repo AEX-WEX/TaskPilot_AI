@@ -347,3 +347,17 @@ async def test_conversation_state_is_persisted_across_clients(client, user):
         )
         assert detail.status_code == 200
         assert detail.json()["pending_approval"] is not None
+
+
+async def test_pasted_capture_keeps_original_after_description_edit(client, user):
+    original = "  Call the dentist tomorrow\n\n  Send the report on Friday.  "
+    response = await client.post(f"{API}/assistant/capture", json={"text": original, "pasted": True})
+    assert response.status_code == 200, response.text
+    tasks = response.json()["created"]
+    assert tasks
+    for task in tasks:
+        assert task["description"] == original
+        assert task["ai_meta"]["original_text"] == original
+    path = f"{API}/tasks/{tasks[0]['id']}"
+    assert (await client.patch(path, json={"description": "Updated details"})).is_success
+    assert (await client.get(path)).json()["ai_meta"]["original_text"] == original

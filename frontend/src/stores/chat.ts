@@ -22,6 +22,7 @@ interface ChatState {
   open: boolean;
   activeId: string | null;
   input: string;
+  pasted: boolean;
   attached: AttachedTask[];
   sending: SendingMessage | null;
   deciding: boolean;
@@ -40,6 +41,7 @@ const initial = {
   open: false,
   activeId: null,
   input: "",
+  pasted: false,
   attached: [],
   sending: null,
   deciding: false,
@@ -50,7 +52,7 @@ const initial = {
 export const useChatStore = create<ChatState>((set) => ({
   ...initial,
   setOpen: (open) => set((s) => ({ open, focusTick: open ? s.focusTick + 1 : s.focusTick })),
-  setInput: (input) => set({ input }),
+  setInput: (input) => set((s) => ({ input, pasted: !!input && s.pasted })),
   show: (conversationId) => set((s) => ({ activeId: conversationId, attached: [], focusTick: s.focusTick + 1 })),
   // A selection starts its own conversation, so it never lands in one that is waiting for approval.
   attach: (tasks) => set((s) => ({ open: true, activeId: null, attached: tasks, focusTick: s.focusTick + 1 })),

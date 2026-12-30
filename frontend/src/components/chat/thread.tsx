@@ -33,7 +33,7 @@ const ATTACHED_SUGGESTIONS: Suggestion[] = [
 
 /** Messages plus the message box. Fills a flex column; used by the side panel and the full page. */
 export function ChatThread({ compact = false }: { compact?: boolean }) {
-  const { activeId, input, attached, sending, deciding, focusTick, setInput, detach } = useChatStore();
+  const { activeId, input, pasted, attached, sending, deciding, focusTick, setInput, detach } = useChatStore();
   const { send, stop, decide } = useChatActions();
   const detail = useConversation(activeId);
   const scroller = React.useRef<HTMLDivElement>(null);
@@ -149,17 +149,18 @@ export function ChatThread({ compact = false }: { compact?: boolean }) {
           className="flex items-end gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            void send(input);
+            void send(input, pasted);
           }}
         >
           <Textarea
             ref={textarea}
+            onPaste={() => { useChatStore.setState({ pasted: true }); }}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                void send(input);
+                void send(input, pasted);
               }
             }}
             rows={1}

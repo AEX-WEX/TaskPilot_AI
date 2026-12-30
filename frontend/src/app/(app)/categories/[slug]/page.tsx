@@ -52,7 +52,9 @@ export default function CategoryPage() {
           {category.name}
         </span>
       }
-      description={category.description || `Open tasks classified under ${category.name}.`}
+      description={category.is_system && category.slug === "job-applications" ? (
+        <>{category.description} <Link href="/jobs" className="font-medium text-orange hover:underline">Open application workspace</Link></>
+      ) : category.description || `Open tasks classified under ${category.name}.`}
       categorySlug={category.slug}
     />
   );
