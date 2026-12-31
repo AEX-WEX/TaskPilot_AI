@@ -1,3 +1,5 @@
+// Tests for the display helpers in lib/utils.ts. Dates are built in local time, so they pass in any timezone.
+
 import { describe, expect, it } from "vitest";
 import {
   cn,
@@ -33,6 +35,7 @@ describe("date helpers", () => {
   });
 
   it("formats today, tomorrow, yesterday and other dates", () => {
+    // 15:30 local time, a number of days from today.
     const at = (daysFromNow: number) => {
       const d = new Date();
       d.setDate(d.getDate() + daysFromNow);
@@ -46,6 +49,7 @@ describe("date helpers", () => {
     expect(formatDue(null)).toBe("No date");
     expect(formatDue("garbage")).toBe("No date");
 
+    // Another year must show the year; the exact day depends on when the test runs.
     const nextYear = new Date();
     nextYear.setFullYear(nextYear.getFullYear() + 1);
     nextYear.setHours(9, 5, 0, 0);

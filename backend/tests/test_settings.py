@@ -1,4 +1,8 @@
-"""Categories, preferences, dashboard/analytics, summaries and export/import."""
+"""Categories, preferences, dashboard/analytics, summaries and export/import.
+
+All numbers are checked against tasks created in the test, with the built-in rules (no model). Import must
+give every row a new id and skip broken rows with a warning instead of failing.
+"""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -9,6 +13,7 @@ API = "/api/v1"
 
 
 async def _task(client, title: str, **extra):
+    """Create a task and return it."""
     res = await client.post(f"{API}/tasks", json={"title": title, **extra})
     assert res.status_code == 201, res.text
     return res.json()
@@ -154,6 +159,7 @@ async def test_preferences_defaults_updates_and_validation(client, user):
 # ---------------------------------------------------------------------------
 
 async def _seed_rich_data(client):
+    """Fill an account with one of everything an export has to carry, and return the created rows."""
     custom = (
         await client.post(
             f"{API}/categories",
@@ -240,6 +246,7 @@ async def test_export_contains_everything_and_no_secrets(client, user):
 
 
 async def test_import_merge_roundtrip_and_replace(client):
+    # Two accounts: one exports its data, the other imports it.
     donor = await signup(email="donor@example.com", name="Donor")
     receiver = await signup(email="receiver@example.com", name="Receiver")
     try:
@@ -282,7 +289,7 @@ async def test_import_merge_roundtrip_and_replace(client):
         drafts = (await rc.get(f"{API}/emails")).json()
         assert len(drafts) == 1 and drafts[0]["job_application_id"] == jobs[0]["id"] and drafts[0]["status"] == "draft"
 
-        # Merge preferences only fill nothing in merge mode (existing preferences win).
+        # Merge mode keeps the receiver's own preferences; imported ones are ignored.
         rprefs = (await rc.get(f"{API}/settings/preferences")).json()
         assert rprefs["reminder_lead_minutes"] == 60
 
@@ -436,6 +443,7 @@ async def test_analytics_are_computed_from_real_tasks(client, user):
         assert other_an["totals"]["active"] == 0 and other_an["totals"]["completed"] == 0
     finally:
         await other["client"].aclose()
+    # Only their dates and states matter; this keeps the names in use for the linter.
     _ = (d, e, f)
 
 
@@ -444,6 +452,7 @@ async def test_summaries_use_real_data_and_fall_back_to_rules(client, user):
     done = await _task(client, "Send the invoice")
     await client.post(f"{API}/tasks/{done['id']}/complete")
 
+    # The rule summary must name the right period and use only the real tasks.
     for period, phrase in (("day", "today"), ("week", "this week"), ("month", "last 30 days")):
         res = await client.get(f"{API}/analytics/summary", params={"period": period, "ai": False})
         assert res.status_code == 200, res.text

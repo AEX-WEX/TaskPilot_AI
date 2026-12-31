@@ -1,5 +1,10 @@
 "use client";
 
+/**
+ * Bell in the top bar: unread count, the list of notifications, and optional browser notifications.
+ * The backend creates the notifications; useNotifications asks for new ones every minute.
+ */
+
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
@@ -10,8 +15,10 @@ import { cn, relativeTime } from "@/lib/utils";
 import { Button } from "@/components/ui";
 import { Popover } from "@/components/ui/overlays";
 
+// localStorage key with the ids already shown as browser notifications, so each one pops up once per browser.
 const SEEN_KEY = "taskpilot:seen-notifications";
 
+/** Bell button with its popover. Browser notifications need both the browser permission and the user's setting. */
 export function NotificationsBell() {
   const router = useRouter();
   const qc = useQueryClient();
@@ -20,6 +27,7 @@ export function NotificationsBell() {
   const [open, setOpen] = React.useState(false);
   const [permission, setPermission] = React.useState<NotificationPermission | "unsupported">("default");
 
+  // Permission is only known in the browser, so read it after the first render.
   React.useEffect(() => {
     if (typeof window === "undefined") return;
     if (!("Notification" in window)) setPermission("unsupported");
@@ -44,6 +52,7 @@ export function NotificationsBell() {
       window.localStorage.setItem(SEEN_KEY, JSON.stringify(items.map((n) => n.id).slice(0, 100)));
       return;
     }
+    // At most 3 at once. All fresh ones are marked as seen below, so the rest only appear in the list.
     for (const n of fresh.slice(0, 3)) {
       try {
         const note = new Notification(n.title, { body: n.body, tag: n.id });
@@ -56,6 +65,7 @@ export function NotificationsBell() {
       }
     }
     if (fresh.length) {
+      // Keep only the latest ids, so the saved list can't grow without end.
       window.localStorage.setItem(SEEN_KEY, JSON.stringify([...seen, ...fresh.map((n) => n.id)].slice(-150)));
     }
   }, [notifs.data, prefs.data?.browser_notifications, router]);
@@ -63,6 +73,7 @@ export function NotificationsBell() {
   const unread = notifs.data?.unread_count ?? 0;
   const items = notifs.data?.items ?? [];
 
+  // A failed request is ignored on purpose: the reload then simply shows the item as unread again.
   async function markRead(id: string) {
     await api.post(`/notifications/${id}/read`).catch(() => undefined);
     qc.invalidateQueries({ queryKey: ["notifications"] });
@@ -73,6 +84,7 @@ export function NotificationsBell() {
     qc.invalidateQueries({ queryKey: ["notifications"] });
   }
 
+  /** Asks the browser for permission. Must be called from a click, or browsers may refuse. */
   async function requestPermission() {
     if (typeof window === "undefined" || !("Notification" in window)) return;
     const result = await Notification.requestPermission();
@@ -100,6 +112,7 @@ export function NotificationsBell() {
         </button>
       }
     >
+      {/* Title and "mark all read" */}
       <div className="flex items-center justify-between border-b border-line px-3.5 py-2.5">
         <div>
           <div className="eyebrow">Notifications</div>
@@ -114,6 +127,7 @@ export function NotificationsBell() {
         ) : null}
       </div>
 
+      {/* Offer to turn on browser notifications, until allowed */}
       {permission !== "granted" && permission !== "unsupported" ? (
         <div className="flex items-center gap-2 border-b border-line bg-surface-2/70 px-3.5 py-2.5">
           <BellRing className="h-3.5 w-3.5 shrink-0 text-orange" />
@@ -124,6 +138,7 @@ export function NotificationsBell() {
         </div>
       ) : null}
 
+      {/* The list */}
       <div className="max-h-[380px] overflow-y-auto p-1.5">
         {items.length === 0 ? (
           <div className="px-3 py-8 text-center text-[13px] text-muted">
@@ -137,6 +152,7 @@ export function NotificationsBell() {
               onClick={() => {
                 if (!n.read_at) void markRead(n.id);
                 setOpen(false);
+                // Only follow links inside the app.
                 if (n.link && n.link.startsWith("/")) router.push(n.link);
               }}
               className={cn(

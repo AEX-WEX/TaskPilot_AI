@@ -3,6 +3,9 @@
 Each occurrence stores the streak as it stood *before* it (``Task.streak_state``), and completing it
 hands the updated streak to the next one. So a streak never depends on old completed tasks, which
 may have been deleted, and undoing a completion simply falls back to the stored value.
+
+Pure date logic without database access; ``services.tasks`` and ``services.reminders`` call it. A repeat
+rule is a dict: ``freq``, ``interval``, and optionally ``days`` (0 = Monday) and ``until``.
 """
 from __future__ import annotations
 
@@ -48,16 +51,19 @@ def next_after(base: datetime, recurrence: dict) -> datetime:
         month_index = base.month - 1 + interval
         year = base.year + month_index // 12
         month = month_index % 12 + 1
+        # Day 31 does not exist in every month: use the last day instead.
         day = min(base.day, calendar.monthrange(year, month)[1])
         return base.replace(year=year, month=month, day=day)
     if freq == "yearly":
         year = base.year + interval
+        # 29 February becomes the 28th in a normal year.
         day = min(base.day, calendar.monthrange(year, base.month)[1])
         return base.replace(year=year, day=day)
     return base + timedelta(days=1)
 
 
 def _until(recurrence: dict) -> datetime | None:
+    """End date of the rule, or None if it has none (or it is not readable)."""
     if not recurrence.get("until"):
         return None
     try:
@@ -74,6 +80,7 @@ def compute_next_occurrence(
         return None
     now = ensure_utc(now) or utcnow()
     nxt = next_after((ensure_utc(base_due) or now).astimezone(get_zone(tz_name)), recurrence)
+    # Skip dates that already passed. The guard stops a bad rule from looping forever.
     guard = 0
     while nxt <= now and guard < 5000:
         nxt = next_after(nxt, recurrence)
@@ -103,6 +110,7 @@ def missed_until(due_at: datetime | None, recurrence: dict | None, now: datetime
     today = ensure_utc(now).astimezone(zone).date()  # type: ignore[union-attr]
     current = due.astimezone(zone)
     until = _until(recurrence)
+    # Step through the schedule and keep the last occurrence that is not after today.
     moved = None
     for _ in range(5000):
         current = next_after(current, recurrence)
@@ -115,11 +123,13 @@ def missed_until(due_at: datetime | None, recurrence: dict | None, now: datetime
 # --- Streaks --------------------------------------------------------------------------
 
 def _local_date(dt: datetime, tz_name: str | None) -> date:
+    # A streak counts calendar days as the user sees them, not UTC days.
     return ensure_utc(dt).astimezone(get_zone(tz_name)).date()  # type: ignore[union-attr]
 
 
 def _broken_from(state: dict, recurrence: dict) -> date:
     """The streak is lost once this date arrives: the occurrence after the next one."""
+    # Noon: only the date matters here.
     base = datetime.combine(date.fromisoformat(state["last_due"]), time(12))
     return next_after(next_after(base, recurrence), recurrence).date()
 
@@ -159,11 +169,13 @@ def streak_view(task, tz_name: str | None, now: datetime | None = None) -> dict 
     if not task.recurrence or task.parent_id is not None:
         return None
     state = task.streak_state
+    # A completed task shows the streak including itself; an open one shows the streak before it.
     if task.completed_at is not None:
         state = streak_after(state, task.recurrence, task.due_at, task.completed_at, tz_name)
         return {"current": state["count"], "best": state["best"]}
     if not state:
         return {"current": 0, "best": 0}
+    # The stored streak may have ended since: today, or the new due date, is already past the limit.
     limit = _broken_from(state, task.recurrence)
     alive = _local_date(now or utcnow(), tz_name) < limit and (
         task.due_at is None or _local_date(task.due_at, tz_name) < limit

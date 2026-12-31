@@ -1,4 +1,10 @@
-"""JSON export / import for user data (portable backup, merge or replace)."""
+"""JSON export / import for user data (portable backup, merge or replace).
+
+Used by the /settings/export and /settings/import routes in app/api/routes/settings.py. "merge" adds the file's content next
+to the existing data; importing the same file twice makes copies. "replace" deletes the user's data first.
+Uploaded files, chats, secrets and trashed items are not part of an export. The import file is untrusted:
+values are cleaned and cut, and ids are never reused, only mapped to new rows of this user.
+"""
 from __future__ import annotations
 
 import uuid
@@ -26,6 +32,7 @@ EXPORT_VERSION = 1
 
 
 def _dt(value: Any) -> datetime | None:
+    """Read a date from the file. A broken date becomes None instead of stopping the import."""
     if value is None:
         return None
     if isinstance(value, datetime):
@@ -37,12 +44,14 @@ def _dt(value: Any) -> datetime | None:
 
 
 async def export_user_data(db: AsyncSession, user: User) -> dict:
+    """Build the whole export as one JSON-safe dict. Items in the trash are left out by the session filter."""
     cats = list((await db.execute(select(Category).where(Category.user_id == user.id).order_by(Category.sort_order.asc()))).scalars().all())
     cat_by_id = {c.id: c for c in cats}
     tasks = list((await db.execute(select(Task).where(Task.user_id == user.id))).unique().scalars().all())
     deps = list((await db.execute(select(TaskDependency).where(TaskDependency.task_id.in_([t.id for t in tasks])))).scalars().all()) if tasks else []
     task_ids = {t.id for t in tasks}
 
+    # Subtasks are nested under their parent (one level), so only top-level tasks get the extra lists.
     def dump_task(t: Task, *, top: bool = True) -> dict:
         cat = cat_by_id.get(t.category_id)
         out = {
@@ -77,6 +86,7 @@ async def export_user_data(db: AsyncSession, user: User) -> dict:
             "created_at": iso(t.created_at),
         }
         if top:
+            # Skip links to tasks that are not in this export.
             out["depends_on"] = [str(d.depends_on_task_id) for d in deps if d.task_id == t.id and d.depends_on_task_id in task_ids]
             out["subtasks"] = [dump_task(s, top=False) for s in tasks if s.parent_id == t.id]
         return out
@@ -128,15 +138,27 @@ async def export_user_data(db: AsyncSession, user: User) -> dict:
 
 
 async def _wipe_user_data(db: AsyncSession, user_id: uuid.UUID) -> None:
+    """Delete the user's data for a "replace" import.
+
+    The account, preferences and AI settings stay. Trashed items are deleted too. Does not commit. Stored files
+    stay on disk.
+    """
     task_ids = select(Task.id).where(Task.user_id == user_id)
     await db.execute(delete(TaskDependency).where((TaskDependency.task_id.in_(task_ids)) | (TaskDependency.depends_on_task_id.in_(task_ids))))
     await db.execute(delete(task_tags).where(task_tags.c.task_id.in_(task_ids)))
+    # Mostly children before parents. Where a parent goes first, the foreign key clears itself or cascades.
     for model in (Reminder, Notification, EmailDraft, JobApplicationEvent, JobApplication, Attachment, TaskActivity, TaskEmbedding, Task, Tag, AssistantMessage, AssistantConversation, GmailCredential, Category):
         await db.execute(delete(model).where(model.user_id == user_id))
     await db.flush()
 
 
 async def import_user_data(db: AsyncSession, user: User, data: dict, *, mode: str = "merge") -> dict:
+    """Load an export into the user's account.
+
+    Commits. Bad entries are skipped or fixed, and some give a warning, so one bad item does not usually stop
+    the import. Order matters: categories and jobs come before tasks, and dependencies come last. Returns counts
+    and warnings, or raises 400 if the file is not an export.
+    """
     if not isinstance(data, dict):
         raise BadRequestError("Import payload must be a JSON object.")
     if mode not in {"merge", "replace"}:
@@ -151,6 +173,8 @@ async def import_user_data(db: AsyncSession, user: User, data: dict, *, mode: st
     now = utcnow()
 
     if mode == "replace":
+        # The delete is committed here, before the import starts, so a later error
+        # does not bring the old data back.
         await _wipe_user_data(db, user.id)
         await db.commit()
 
@@ -172,6 +196,7 @@ async def import_user_data(db: AsyncSession, user: User, data: dict, *, mode: st
             color = "#7A756B"
         kw = [str(k).strip().lower()[:60] for k in (raw.get("keywords") or []) if str(k).strip()][:40]
         existing = by_slug.get(slug)
+        # In merge mode the user's own version of a category wins.
         if existing is not None:
             if mode == "replace":
                 existing.name = name
@@ -190,6 +215,7 @@ async def import_user_data(db: AsyncSession, user: User, data: dict, *, mode: st
         by_slug[slug] = cat
         imported["categories"] += 1
     if mode == "replace":
+        # This adds the default categories only when the user has none.
         await seed_categories(db, user.id)
         existing_cats = list((await db.execute(select(Category).where(Category.user_id == user.id))).scalars().all())
         by_slug = {c.slug: c for c in existing_cats}
@@ -197,8 +223,10 @@ async def import_user_data(db: AsyncSession, user: User, data: dict, *, mode: st
         await seed_categories(db, user.id)
         existing_cats = list((await db.execute(select(Category).where(Category.user_id == user.id))).scalars().all())
         by_slug = {c.slug: c for c in existing_cats}
+    # Used for tasks whose category is not known.
     fallback = by_slug.get("other") or next(iter(by_slug.values()), None)
 
+    # A merge keeps the user's current preferences.
     if data.get("preferences") and mode == "replace":
         pref = await get_preferences(db, user.id)
         pd = data["preferences"]
@@ -211,6 +239,8 @@ async def import_user_data(db: AsyncSession, user: User, data: dict, *, mode: st
                     except Exception:  # noqa: BLE001
                         pass
             try:
+                # Then set all fields again from the validated copy, which also covers
+                # the ones not listed above.
                 validated = PreferencesOut.model_validate(pd)
                 for field in validated.model_fields_set:
                     setattr(pref, field, getattr(validated, field))
@@ -219,6 +249,7 @@ async def import_user_data(db: AsyncSession, user: User, data: dict, *, mode: st
         await db.flush()
 
     # ---- Jobs ------------------------------------------------------------------
+    # Old id from the file -> new row. Tasks and email drafts use it to find their job.
     job_map: dict[str, JobApplication] = {}
     for raw in data.get("job_applications", []) or []:
         if not isinstance(raw, dict):
@@ -266,6 +297,7 @@ async def import_user_data(db: AsyncSession, user: User, data: dict, *, mode: st
     pending: list[tuple[dict, Task]] = []
 
     def task_fields(raw: dict) -> dict:
+        """Clean one raw task: limit lengths and use defaults for unknown values."""
         tag_names = [str(x).strip() for x in (raw.get("tags") or []) if str(x).strip()][:20]
         cat = by_slug.get(str(raw.get("category_slug") or "").strip().lower()) or fallback
         p = raw.get("priority")
@@ -306,6 +338,10 @@ async def import_user_data(db: AsyncSession, user: User, data: dict, *, mode: st
     all_raw_top: list[dict] = [t for t in (data.get("tasks") or []) if isinstance(t, dict)]
 
     async def create_from(raw: dict, *, parent: Task | None = None) -> Task | None:
+        """Create one task, or a subtask when `parent` is given.
+
+        Subtasks take category and priority from the parent, not from the file.
+        """
         f = task_fields(raw)
         if not f["title"]:
             warnings.append("Skipped a task without a title.")
@@ -346,11 +382,17 @@ async def import_user_data(db: AsyncSession, user: User, data: dict, *, mode: st
         await db.flush()
         if f["tags"]:
             tag_objs = await task_service.get_or_create_tags(db, user.id, f["tags"])
+            # Load the empty tag list first. Setting it on a new row would otherwise need a lazy load, which
+            # async sessions do not allow.
             await db.refresh(created, attribute_names=["tags"])
             created.tags = tag_objs
         return created
 
     def remap_job(raw: dict) -> uuid.UUID | None:
+        """New id of the job this task belonged to, if the file names one and that job was imported.
+
+        export_user_data does not write `job_application_id` on tasks, so for its files this returns None.
+        """
         jid = raw.get("job_application_id")
         if jid and str(jid) in job_map:
             return job_map[str(jid)].id
@@ -402,7 +444,7 @@ async def import_user_data(db: AsyncSession, user: User, data: dict, *, mode: st
         if not (raw.get("subject") or raw.get("body")):
             continue
         status = raw.get("status") if raw.get("status") in {"draft", "sent", "discarded"} else "draft"
-        # Never import as "sent" unless there's evidence; drafts are safe. Keep sent label only as historical metadata.
+        # The status is only a label here: importing never sends anything. Unknown values become "draft".
         draft = EmailDraft(
             user_id=user.id,
             job_application_id=(job_map.get(str(raw.get("job_application_id")), {}).id if job_map.get(str(raw.get("job_application_id"))) else None),

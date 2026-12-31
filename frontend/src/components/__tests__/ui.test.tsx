@@ -1,8 +1,11 @@
+// Tests the basic UI parts in components/ui: priority ticks, badge, button, tabs, empty and error states.
+
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { Badge, Button, EmptyState, ErrorState, PriorityTicks, Segmented, Spinner } from "@/components/ui";
 
+/** Opacity of each of the four ticks: 1 = filled, 0.22 = faded. */
 function tickOpacities(container: HTMLElement): string[] {
   return Array.from(container.querySelectorAll<HTMLElement>(".tick")).map((el) => el.style.opacity);
 }

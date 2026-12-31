@@ -1,3 +1,9 @@
+"""The built-in task categories, and creating them for a new user.
+
+Each user gets their own copy, which they can edit, so changes to this list only reach new users.
+``keywords`` drive the rule-based classifier (``services.classification``) and ``base_weight`` gives
+the starting "impact" points in the priority engine (``services.priority``).
+"""
 from __future__ import annotations
 
 import re
@@ -8,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.task import Category
 
-# slug, name, color, base_weight, description, keywords
+# The order here is the display order. "other" is the fallback when no keyword matches, so it has none.
 SYSTEM_CATEGORIES: list[dict] = [
     {
         "slug": "job-applications",
@@ -154,6 +160,7 @@ def slugify(name: str) -> str:
 
 
 async def seed_categories(db: AsyncSession, user_id: uuid.UUID) -> list[Category]:
+    """Give a user the built-in categories if they have none yet. Flushes but does not commit."""
     existing = (await db.execute(select(Category).where(Category.user_id == user_id))).scalars().all()
     if existing:
         return list(existing)

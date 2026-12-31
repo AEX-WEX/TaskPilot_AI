@@ -1,5 +1,7 @@
 """add link to tasks
 
+The web address to act on, for example an application form. Existing tasks keep null.
+
 Revision ID: f4a6c0d5b231
 Revises: e3f5b9c4a120
 """

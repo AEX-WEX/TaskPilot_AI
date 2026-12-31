@@ -1,3 +1,4 @@
+"""Request and response shapes for the assistant: conversations, messages, approvals and capture."""
 from __future__ import annotations
 
 import uuid
@@ -7,6 +8,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 
+# One row in the chat list. preview is the start of the last assistant reply.
 class ConversationOut(BaseModel):
     id: uuid.UUID
     title: str
@@ -31,6 +33,7 @@ class MessageOut(BaseModel):
 
 
 class MessageSendIn(BaseModel):
+    # True when the text was pasted, so it is handled as one job ad, email or article and not as a to-do list.
     pasted: bool = False
     content: str = Field(min_length=1, max_length=6000)
     timezone: str | None = None
@@ -38,11 +41,13 @@ class MessageSendIn(BaseModel):
     task_ids: list[uuid.UUID] = Field(default_factory=list, max_length=20)
 
 
+# The user's decision on a proposed plan. edits holds changes made before approving.
 class ResumeIn(BaseModel):
     approved: bool
     edits: dict[str, Any] | None = None
 
 
+# Shape of a pending approval, for reference. The responses below send it as a plain dict.
 class ApprovalOut(BaseModel):
     type: str = "approval_request"
     title: str
@@ -51,6 +56,7 @@ class ApprovalOut(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+# The user's message and the reply. pending_approval is set when the assistant waits for a decision.
 class MessageSendOut(BaseModel):
     conversation_id: uuid.UUID
     messages: list[MessageOut]
@@ -73,6 +79,7 @@ class CaptureIn(BaseModel):
     timezone: str | None = None
 
 
+# Tasks created by quick capture. provider is "rules" when no AI model was used.
 class CaptureOut(BaseModel):
     created: list[dict[str, Any]] = Field(default_factory=list)
     provider: str = "rules"

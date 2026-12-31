@@ -1,5 +1,10 @@
 "use client";
 
+/**
+ * One task in a list: complete button, title, details and a menu. Clicking the row opens the task sheet.
+ * Used by TaskWorkspace (list and board) and the dashboard. SortableTaskRow adds drag and drop.
+ */
+
 import * as React from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -32,6 +37,8 @@ import { Menu, Tip } from "@/components/ui/overlays";
 import { SelectBox } from "@/components/selection";
 import { useUI } from "@/stores/ui";
 
+// `selectable` shows the tick box, but only if `onToggleSelect` is given too. `dense` is the smaller version without
+// the description.
 interface TaskRowProps {
   task: Task;
   selected?: boolean;
@@ -44,6 +51,7 @@ interface TaskRowProps {
   showCategory?: boolean;
 }
 
+/** Due date of a task. Without one, it shows the AI's suggested date, clearly marked as a suggestion. */
 function DueChip({ task }: { task: Task }) {
   if (!task.due_at) {
     if (task.suggested_due_at && task.status === "active") {
@@ -72,6 +80,7 @@ function DueChip({ task }: { task: Task }) {
   );
 }
 
+/** The row. Its actions call the API and refresh all task data (see useTaskAction). */
 export function TaskRow({
   task,
   selected = false,
@@ -94,6 +103,7 @@ export function TaskRow({
   const archive = useTaskAction(() => api.post<Task>(`/tasks/${task.id}/archive`), { success: "Task archived." });
   const unarchive = useTaskAction(() => api.post<Task>(`/tasks/${task.id}/unarchive`), { success: "Task moved back to open." });
   const duplicate = useTaskAction(() => api.post<Task>(`/tasks/${task.id}/duplicate`), { success: "Task duplicated." });
+  // Delete moves the task to the trash. The toast with "Undo" replaces the normal success message, so return null here.
   const remove = useTaskAction(() => api.del(`/tasks/${task.id}`), {
     success: () => {
       trashed("Task moved to Trash.", { task_ids: [task.id] });
@@ -101,8 +111,10 @@ export function TaskRow({
     },
   });
 
+  // Stops double clicks on the complete button while a status change is running.
   const busy = complete.isPending || restore.isPending || archive.isPending || unarchive.isPending;
 
+  // The whole row is clickable, so its buttons must stop the click from also opening the task.
   const toggleDone = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (completed || archived) restore.mutate(undefined as never);
@@ -126,6 +138,7 @@ export function TaskRow({
         role="button"
         tabIndex={-1}
       >
+        {/* Drag handle, only in lists that can be reordered */}
         {dragHandleProps ? (
           <button
             type="button"
@@ -138,6 +151,7 @@ export function TaskRow({
           </button>
         ) : null}
 
+        {/* Tick box for bulk actions */}
         {selectable && onToggleSelect ? (
           <SelectBox
             checked={selected}
@@ -147,6 +161,7 @@ export function TaskRow({
           />
         ) : null}
 
+        {/* Complete or restore */}
         <button
           type="button"
           aria-label={completed || archived ? `Restore ${task.title}` : `Complete ${task.title}`}
@@ -268,6 +283,7 @@ export function TaskRow({
             </div>
           </div>
 
+            {/* Restore and "more actions" menu. Clicks here must not open the task. */}
             <div className="-my-0.5 flex shrink-0 items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
               {completed || archived ? (
                 <Tip label="Restore to open tasks">
@@ -305,6 +321,10 @@ export function TaskRow({
   );
 }
 
+/**
+ * A TaskRow that can be dragged. Only the handle starts a drag, so clicking and scrolling on the row still work.
+ * Must be inside a SortableContext (see TaskWorkspace).
+ */
 export function SortableTaskRow(props: TaskRowProps & { id: string; disabled?: boolean }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: props.id,

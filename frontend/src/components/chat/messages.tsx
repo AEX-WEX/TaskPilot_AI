@@ -1,5 +1,11 @@
 "use client";
 
+/**
+ * Pieces of a chat conversation: user and assistant bubbles, and the approval card. Used by chat/thread.
+ * Key rule: the assistant never changes tasks by itself. It proposes a plan, and only the actions
+ * the user keeps ticked on the ApprovalCard are applied.
+ */
+
 import * as React from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -8,7 +14,9 @@ import type { MessageOut, PendingApproval } from "@/lib/types";
 import { cn, formatDue, priorityMeta } from "@/lib/utils";
 import { Badge, Button } from "@/components/ui";
 
+/** One proposed change in a plan, e.g. "create task", with its priority, due date, subtasks and reason. */
 function ActionSummary({ action, index }: { action: PendingApproval["actions"][number]; index: number }) {
+  // Actions come from the AI as loosely typed JSON, so each field is checked before it is shown.
   const type = String(action.type || "action");
   const label = action.label || action.title || type;
   const extra: string[] = [];
@@ -45,6 +53,10 @@ function ActionSummary({ action, index }: { action: PendingApproval["actions"][n
   );
 }
 
+/**
+ * Card with the proposed plan. `onDecision(true, remove)` applies it without the listed action numbers;
+ * `onDecision(false)` rejects it. The parent sends the decision to the server.
+ */
 export function ApprovalCard({
   approval,
   busy,
@@ -55,8 +67,10 @@ export function ApprovalCard({
   onDecision: (approved: boolean, remove?: number[]) => void;
 }) {
   const actions = approval.actions ?? [];
+  // Positions of the actions the user unticked. The server also identifies them by position.
   const [removed, setRemoved] = React.useState<Set<number>>(new Set());
 
+  // A new plan starts with everything ticked, because old positions no longer mean the same action.
   React.useEffect(() => {
     setRemoved(new Set());
   }, [approval]);
@@ -79,6 +93,7 @@ export function ApprovalCard({
       aria-label="Plan awaiting your approval"
       data-testid="approval-card"
     >
+      {/* Title */}
       <div className="flex items-start gap-2.5">
         <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-orange text-white">
           <ShieldCheck className="h-4 w-4" />
@@ -89,6 +104,7 @@ export function ApprovalCard({
         </div>
       </div>
 
+      {/* Warnings about the plan */}
       {approval.warnings?.length ? (
         <ul className="mt-2.5 space-y-1">
           {approval.warnings.map((w, i) => (
@@ -99,6 +115,7 @@ export function ApprovalCard({
         </ul>
       ) : null}
 
+      {/* List of changes, each with a tick box */}
       {hasActions ? (
         <div className="mt-3 rounded-xl border border-line bg-surface/80 px-3 py-1">
           <div className="flex items-center justify-between border-b border-line py-2">
@@ -137,6 +154,7 @@ export function ApprovalCard({
         <p className="mt-3 text-[12.5px] text-muted">This plan has no concrete task changes to apply.</p>
       )}
 
+      {/* Approve and reject */}
       <div className="mt-3.5 flex flex-wrap items-center gap-2">
         <Button
           variant="signal"
@@ -157,6 +175,7 @@ export function ApprovalCard({
   );
 }
 
+/** The user's own message. Also used by the thread as a preview until the server has stored the message. */
 export function UserBubble({ content, taskCount = 0 }: { content: string; taskCount?: number }) {
   return (
     <div className="flex justify-end" data-testid="message-user">
@@ -172,8 +191,10 @@ export function UserBubble({ content, taskCount = 0 }: { content: string; taskCo
   );
 }
 
+/** A stored message. Assistant text is Markdown; the line under it shows who wrote it (AI model or built-in rules). */
 export function MessageBubble({ message }: { message: MessageOut }) {
   const isUser = message.role === "user";
+  // `meta` is free-form JSON saved by the backend, so every field is optional and checked by type.
   const meta = message.meta ?? {};
   const usedAi = meta.used_ai === true;
   const provider = typeof meta.provider === "string" ? meta.provider : null;
@@ -196,6 +217,7 @@ export function MessageBubble({ message }: { message: MessageOut }) {
             <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content || "…"}</ReactMarkdown>
           </div>
         </div>
+        {/* Time, approval result, source and notes */}
         <div className="mt-1 flex flex-wrap items-center gap-2 px-1 text-[11px] text-muted">
           <span className="mono">{new Date(message.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
           {meta.approval_decision ? (

@@ -3,6 +3,10 @@
 These templates answer the most common data questions without any model, so answers stay exact
 even when every LLM is offline. Open-ended questions fall through to LLM synthesis grounded in the
 same context snapshot.
+
+Used by the ``answer_query`` node in app/graphs/task_graph.py. The input is always the snapshot from
+``app.services.context.build_context``, which is already limited to the signed-in user. Nothing here
+touches the database. Lists in the snapshot are cut short, so totals must come from ``counts``.
 """
 from __future__ import annotations
 
@@ -10,6 +14,8 @@ import re
 
 from app.services.context import format_task_list
 
+# Keyword tests for the question. One question can match several of them, so the order of the checks
+# in answer_structured_query decides which topic wins.
 _COUNT_RE = re.compile(r"\b(how many|count|number of)\b", re.I)
 _OVERDUE_RE = re.compile(r"\b(overdue|past due|late)\b", re.I)
 _COMPLETED_RE = re.compile(r"\b(completed|finished|done|closed|accomplish\w*)\b", re.I)
@@ -27,6 +33,7 @@ def _plural(n: int, word: str) -> str:
 
 
 def counts_line(context: dict) -> str:
+    """One-line summary of the main totals, in markdown."""
     c = context["counts"]
     return (
         f"**{_plural(c['active'], 'active task')}** · {c['overdue']} overdue · {c['due_today']} due today · "
@@ -35,6 +42,7 @@ def counts_line(context: dict) -> str:
 
 
 def build_overview(context: dict) -> str:
+    """General overview in markdown. Also the fallback answer when the AI model fails or returns nothing."""
     c = context["counts"]
     tasks = context["tasks"]
     lines = [counts_line(context), ""]
@@ -50,6 +58,7 @@ def build_overview(context: dict) -> str:
         lines.append("**High priority**")
         lines.append(format_task_list(tasks["high_priority"][:5], empty=""))
         lines.append("")
+    # Nothing is pressing: show the best-ranked open tasks so the answer is not empty.
     if not tasks["overdue"] and not tasks["due_today"] and not tasks["high_priority"]:
         if tasks["top_ranked"]:
             lines.append("**Open tasks**")
@@ -60,12 +69,17 @@ def build_overview(context: dict) -> str:
 
 
 def answer_structured_query(question: str, context: dict) -> tuple[str, dict] | None:
-    """Return (markdown answer, meta) when the question matches a deterministic pattern."""
+    """Return (markdown answer, meta) when the question matches a deterministic pattern.
+
+    Returns None when nothing matches; the caller then asks an AI model. Checks run from specific to
+    general, and the first match wins."""
     q = question.strip()
     c = context["counts"]
     tasks = context["tasks"]
 
     # Counts ---------------------------------------------------------------
+    # "How many ..." questions come first: they also contain words like "overdue" or "today", but
+    # need a number and not a list.
     if _COUNT_RE.search(q):
         if _OVERDUE_RE.search(q):
             n = c["overdue"]
@@ -84,6 +98,7 @@ def answer_structured_query(question: str, context: dict) -> tuple[str, dict] | 
             return f"You have **{_plural(c['due_today'], 'task')} due today**" + (f" and {c['overdue']} overdue." if c["overdue"] else "."), {"answer_kind": "counts", "topic": "today"}
         if _HIGH_RE.search(q):
             return f"You have **{_plural(c['high_priority_p0_p1'], 'high-priority task')}** (P0 or P1) open.", {"answer_kind": "counts", "topic": "high_priority"}
+        # A count question without a known topic gets all the totals.
         return (
             f"Right now you have **{_plural(c['active'], 'active task')}**: "
             f"{c['overdue']} overdue, {c['due_today']} due today, {c['upcoming']} upcoming, "
@@ -101,6 +116,7 @@ def answer_structured_query(question: str, context: dict) -> tuple[str, dict] | 
                 lines += ["", f"**Due today ({c['due_today']})**", format_task_list(tasks["due_today"][:5], empty="")]
             if tasks["high_priority"]:
                 lines += ["", f"**High priority ({c['high_priority_p0_p1']})**", format_task_list(tasks["high_priority"][:5], empty="")]
+            # Still only the opening line, so there was nothing due today or high priority to add.
             if len(lines) == 1 and tasks["top_ranked"]:
                 lines += ["", "**Next up**", format_task_list(tasks["top_ranked"][:5], empty="")]
             return "\n".join(lines), {"answer_kind": "list", "topic": "overdue"}
@@ -130,6 +146,7 @@ def answer_structured_query(question: str, context: dict) -> tuple[str, dict] | 
         return f"You have not completed any tasks yet in the last 7 days. {counts_line(context)}", {"answer_kind": "list", "topic": "completed"}
 
     # Today ---------------------------------------------------------------------
+    # "today and tomorrow" mentions both, so it is left to the Upcoming section.
     if _TODAY_RE.search(q) and not _UPCOMING_RE.search(q):
         lines: list[str] = []
         if tasks["due_today"]:
@@ -143,6 +160,7 @@ def answer_structured_query(question: str, context: dict) -> tuple[str, dict] | 
         return "\n".join(lines), {"answer_kind": "list", "topic": "today"}
 
     # High priority ---------------------------------------------------------------
+    # A broad question ("summary of my priorities") gets the full overview instead.
     if _HIGH_RE.search(q) and not _SUMMARY_RE.search(q):
         if not tasks["high_priority"]:
             return "No P0 or P1 tasks are open right now. " + counts_line(context), {"answer_kind": "list", "topic": "high_priority"}
@@ -183,6 +201,7 @@ def answer_structured_query(question: str, context: dict) -> tuple[str, dict] | 
         )
 
     # Semantic / keyword matches -----------------------------------------------------------
+    # Needs a search-like word, because the search also returns tasks that are only loosely related.
     matches = context.get("search_matches") or []
     if matches and len(q.split()) > 1 and re.search(r"\b(find|search|look for|anything|related|about|tasks?)\b", q, re.I):
         lines = []

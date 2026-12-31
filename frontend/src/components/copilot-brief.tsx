@@ -1,5 +1,10 @@
 "use client";
 
+/**
+ * Short "how is my day" card at the top of the dashboard page.
+ * The text comes ready-made from the /dashboard response (copilot_brief); this file only shows it.
+ */
+
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, Sparkles } from "lucide-react";
@@ -7,17 +12,20 @@ import type { Dashboard } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui";
 
+// Colour of the bar on the left, by the tone the backend picked.
 const TONE_STYLES: Record<string, { bar: string }> = {
   urgent: { bar: "bg-orange" },
   focus: { bar: "bg-amber" },
   clear: { bar: "bg-pine" },
 };
 
+/** The card. Shows a placeholder while loading or when there is no brief yet. */
 export function CopilotBrief({ brief, loading }: { brief?: Dashboard["copilot_brief"]; loading?: boolean }) {
   const qc = useQueryClient();
   const [refreshing, setRefreshing] = React.useState(false);
   const tone = TONE_STYLES[brief?.tone ?? "clear"] ?? TONE_STYLES.clear;
 
+  /** Loads the whole dashboard again, because the brief is part of it. */
   async function refresh() {
     setRefreshing(true);
     try {

@@ -1,7 +1,7 @@
 """Deterministic, keyword-based task classification.
 
-Always available: used for manual CRUD, as the fallback when every LLM is offline, and as a
-sanity check for AI output. Never raises.
+Always available: used for manual CRUD, and by the AI pipeline as the fallback when it has no
+category from a model. Raises ValueError only if the user has no categories at all.
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from app.models.task import Category
 _TOKEN_SPLIT = re.compile(r"\s+")
 
 
+# The chosen category, its keyword score, and which keywords matched. Score 0 means the fallback.
 @dataclass
 class ClassificationResult:
     category: Category
@@ -22,6 +23,7 @@ class ClassificationResult:
 
 
 def _keyword_score(text: str, keyword: str) -> float:
+    # Points for one keyword. A phrase says more than a single word, so it counts double.
     kw = _TOKEN_SPLIT.sub(" ", keyword.lower().strip())
     if not kw:
         return 0.0
@@ -33,6 +35,7 @@ def _keyword_score(text: str, keyword: str) -> float:
 
 
 def classify_text(text: str, categories: list[Category], fallback_slug: str = "other") -> ClassificationResult:
+    """Pick the category whose keywords match the text best, or the fallback ("other") if none do."""
     lowered = " " + re.sub(r"\s+", " ", (text or "").lower()) + " "
     best: tuple[float, int, int, Category, list[str]] | None = None
     fallback: Category | None = None
@@ -59,6 +62,7 @@ def classify_text(text: str, categories: list[Category], fallback_slug: str = "o
                 matched.append(key)
         if score <= 0:
             continue
+        # On an equal score the more important category wins, then the one listed first.
         candidate = (score, int(cat.base_weight or 0), -int(cat.sort_order or 0), cat, matched)
         if best is None or candidate[:3] > best[:3]:
             best = candidate
@@ -81,6 +85,7 @@ def find_category_by_slug(categories: list[Category], slug: str | None) -> Categ
 
 
 def find_category_by_name(categories: list[Category], name: str | None) -> Category | None:
+    """Find a category by a name written loosely, ignoring case, spaces and punctuation."""
     if not name:
         return None
     target = re.sub(r"[^a-z0-9]+", "", name.lower())

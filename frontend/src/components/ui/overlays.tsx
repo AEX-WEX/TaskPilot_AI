@@ -1,5 +1,11 @@
 "use client";
 
+/**
+ * Things that open above the page: modal, side sheet, confirm dialog, menu, popover and tooltip.
+ * Thin wrappers around Radix UI, which handles focus, the Escape key and screen reader roles.
+ * Stacking order, low to high: dialogs and sheet (globals.css), popover, menu, tooltip.
+ */
+
 import * as React from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import * as AlertDialog from "@radix-ui/react-alert-dialog";
@@ -14,6 +20,7 @@ import { Button } from "./index";
 // Modal (centered dialog)
 // ---------------------------------------------------------------------------
 
+/** Dialog in the middle of the screen. The top part with the close button is only shown if there is a title or description. */
 export function Modal({
   open,
   onOpenChange,
@@ -70,6 +77,7 @@ export function Modal({
 // Sheet (right-hand side panel)
 // ---------------------------------------------------------------------------
 
+/** Panel on the right side, used for task and job details. The content brings its own header and close button. */
 export function Sheet({
   open,
   onOpenChange,
@@ -86,6 +94,7 @@ export function Sheet({
       <Dialog.Portal>
         <Dialog.Overlay className="overlay" />
         <Dialog.Content className="sheet-content flex flex-col overflow-hidden" aria-describedby={undefined}>
+          {/* Radix needs a title for screen readers; it is not shown */}
           <Dialog.Title className="sr-only">{ariaLabel || "Task details"}</Dialog.Title>
           {children}
         </Dialog.Content>
@@ -98,6 +107,10 @@ export function Sheet({
 // Confirm dialog
 // ---------------------------------------------------------------------------
 
+/**
+ * "Are you sure?" dialog. It does not close by itself after confirming: the caller closes it when the work is done,
+ * so `loading` can be shown meanwhile. A click outside does not close it either.
+ */
 export function ConfirmDialog({
   open,
   onOpenChange,
@@ -155,6 +168,7 @@ export function ConfirmDialog({
 // Dropdown menu
 // ---------------------------------------------------------------------------
 
+// `separatorBefore` draws a line above the item. `hint` is small text on the right, e.g. a shortcut key.
 export interface MenuItem {
   label: React.ReactNode;
   icon?: React.ReactNode;
@@ -165,6 +179,7 @@ export interface MenuItem {
   hint?: string;
 }
 
+/** Drop-down menu. `trigger` must be one element that accepts a ref, such as a button. */
 export function Menu({
   trigger,
   items,
@@ -196,6 +211,7 @@ export function Menu({
               <DropdownMenu.Item
                 disabled={item.disabled}
                 onSelect={(e) => {
+                  // This stops Radix from closing the menu after a choice, so it stays open until focus moves or the user clicks elsewhere.
                   e.preventDefault();
                   if (!item.disabled) item.onSelect?.();
                 }}
@@ -220,6 +236,7 @@ export function Menu({
 // Popover
 // ---------------------------------------------------------------------------
 
+/** Floating box with any content. Leave out `open` to let it handle its own state. */
 export function Popover({
   trigger,
   children,
@@ -260,6 +277,7 @@ export function Popover({
 // Tooltip
 // ---------------------------------------------------------------------------
 
+/** Tooltip. `children` must be one element that accepts a ref. Keyboard focus shows it too. */
 export function Tip({ label, children, side = "bottom" }: { label: React.ReactNode; children: React.ReactNode; side?: "top" | "bottom" | "left" | "right" }) {
   return (
     <TooltipPrimitive.Root delayDuration={300}>

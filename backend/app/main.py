@@ -1,4 +1,8 @@
-"""TaskPilot AI — FastAPI application entrypoint."""
+"""TaskPilot AI — FastAPI application entrypoint.
+
+Creates the ``app`` object that uvicorn runs: startup and shutdown, middleware, error handlers and
+the ``/api/v1`` routes. Business logic lives in ``app.services``, not here.
+"""
 from __future__ import annotations
 
 import time
@@ -25,7 +29,10 @@ log = get_logger("app.main")
 
 
 def _configure_observability(app: FastAPI) -> None:
-    """Optional observability: OpenTelemetry (OTLP endpoint) and Langfuse. Never required."""
+    """Optional observability: OpenTelemetry (OTLP endpoint) and Langfuse. Never required.
+
+    Packages are imported only when configured, and a setup failure is logged and ignored.
+    """
     app.state.observability = {"otel": False, "langfuse": False}
     if settings.otel_exporter_otlp_endpoint:
         try:
@@ -61,10 +68,13 @@ def _configure_observability(app: FastAPI) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    """Startup work before ``yield``, cleanup after it. A failed optional part is logged, not fatal."""
     configure_logging()
     log.info("startup", app=settings.app_name, version=settings.app_version, env=settings.app_env)
+    # The default secret is public in the source, so anyone could forge login tokens with it.
     if settings.is_production and settings.app_secret_key.startswith("dev-"):
         log.warning("insecure_app_secret_in_production")
+    # Saved chat state (needed for pending approvals). The graph is rebuilt so it uses the new saver.
     try:
         await init_checkpointer()
         reset_graph_cache()
@@ -72,6 +82,7 @@ async def lifespan(app: FastAPI):
         log.warning("checkpointer_init_failed", error=str(exc)[:300])
     _configure_observability(app)
     try:
+        # Create the upload folder now, so the first upload does not fail on a missing folder.
         settings.upload_path.mkdir(parents=True, exist_ok=True)
     except Exception:  # noqa: BLE001
         pass
@@ -91,19 +102,24 @@ app = FastAPI(
     openapi_url="/api/openapi.json",
 )
 
+# Middleware added last runs first: request_context, then the rate limiter, then CORS, then the routes.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    # Without this the browser hides the header from frontend code.
     expose_headers=["X-Request-ID"],
 )
 app.add_middleware(RateLimitMiddleware)
 
 
+# Outermost layer: gives every response a request id and security headers, logs API calls, and turns
+# an unexpected exception into a generic 500 so no internal details reach the client.
 @app.middleware("http")
 async def request_context(request: Request, call_next):
+    # Keep the caller's id when there is one, so a request can be followed across services.
     request_id = request.headers.get("x-request-id") or uuid.uuid4().hex[:16]
     started = time.perf_counter()
     try:
@@ -124,6 +140,7 @@ async def request_context(request: Request, call_next):
     return response
 
 
+# The three handlers below give every error the same JSON shape: {"error": {code, message, details}}.
 @app.exception_handler(AppError)
 async def app_error_handler(request: Request, exc: AppError):
     return JSONResponse(
@@ -134,8 +151,10 @@ async def app_error_handler(request: Request, exc: AppError):
 
 @app.exception_handler(RequestValidationError)
 async def validation_error_handler(request: Request, exc: RequestValidationError):
+    """Turn FastAPI's validation errors into a short message plus a list of fields."""
     errs = []
     for e in exc.errors()[:12]:
+        # Drop the location prefix so the user sees "title", not "body.title".
         loc = ".".join(str(x) for x in (e.get("loc") or []) if x not in ("body", "query", "path"))
         errs.append({"field": loc or "request", "message": str(e.get("msg") or "Invalid value")})
     first = errs[0] if errs else {"field": "request", "message": "Invalid request"}
@@ -148,6 +167,7 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
 
 @app.exception_handler(StarletteHTTPException)
 async def http_error_handler(request: Request, exc: StarletteHTTPException):
+    """Errors raised by the framework itself, such as an unknown URL or a wrong method."""
     message = exc.detail if isinstance(exc.detail, str) else "Request failed."
     code = {400: "bad_request", 401: "unauthorized", 403: "forbidden", 404: "not_found", 405: "method_not_allowed", 409: "conflict", 429: "rate_limited"}.get(exc.status_code, "http_error")
     if exc.status_code == 404 and message == "Not Found":
@@ -158,6 +178,7 @@ async def http_error_handler(request: Request, exc: StarletteHTTPException):
 app.include_router(api_router)
 
 
+# Quick check that the process is up; it does not touch the database. See api/routes/health.py for more.
 @app.get("/health", include_in_schema=False)
 async def root_health():
     return {"status": "ok", "app": settings.app_name, "version": settings.app_version}

@@ -8,7 +8,8 @@ are swapped out so the suite is deterministic and fast.
 LLM behaviour:
 * By default every test user is switched to "no provider enabled", so the product falls
   back to its deterministic rules — exactly what happens on a machine without Ollama.
-* Tests that need a model monkeypatch ``ChatModelProvider.complete`` (see ``fake_llm``).
+* Tests that need a model monkeypatch ``ChatModelProvider.complete`` (see the ``model`` fixture
+  in ``test_chat_changes.py``).
 """
 from __future__ import annotations
 
@@ -20,10 +21,12 @@ from typing import Any
 
 import pytest
 
+# Make `import app` work no matter which folder pytest is started from.
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+# Start every run with an empty folder for the test database and uploaded files.
 TMP_DIR = BACKEND_DIR / "tests" / ".tmp"
 if TMP_DIR.exists():
     shutil.rmtree(TMP_DIR, ignore_errors=True)
@@ -33,6 +36,7 @@ UPLOAD_DIR = TMP_DIR / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 # --- Environment must be set BEFORE importing the app (settings are read at import time). ---
+# Real environment variables win over backend/.env, so empty values here also switch off what .env sets.
 os.environ["APP_ENV"] = "test"
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{DB_FILE.as_posix()}"
 os.environ["CHECKPOINT_DATABASE_URL"] = ""  # tests inject InMemorySaver instead of Postgres
@@ -82,6 +86,10 @@ if engine.dialect.name == "sqlite":
 
 
 def _make_client() -> httpx.AsyncClient:
+    """An HTTP client that calls the FastAPI app in-process, with its own cookie jar (so its own login).
+
+    No server is started and the app's startup hooks do not run; ``_clean_state`` sets up what they would.
+    """
     transport = httpx.ASGITransport(app=app)
     return httpx.AsyncClient(transport=transport, base_url="http://testserver")
 
@@ -97,6 +105,7 @@ async def _reset_database() -> None:
             await conn.run_sync(Base.metadata.create_all)
             _schema_created = True
         else:
+            # Children first, so the foreign keys enforced above are never violated.
             for table in reversed(Base.metadata.sorted_tables):
                 await conn.execute(table.delete())
 
@@ -116,6 +125,7 @@ async def _clean_state():
 
 @pytest.fixture
 async def client():
+    """A client that is not signed in yet."""
     async with _make_client() as c:
         yield c
 
@@ -129,7 +139,10 @@ async def signup(
     timezone: str = "UTC",
     rules_only: bool = True,
 ) -> dict[str, Any]:
-    """Register a user (turning Ollama off by default so the deterministic rules run)."""
+    """Register a user (turning Ollama off by default so the deterministic rules run).
+
+    Without ``client`` a new one is created, and the caller must close it (``info["client"].aclose()``).
+    """
     owns = client is None
     c = client or _make_client()
     try:
@@ -140,6 +153,7 @@ async def signup(
         assert res.status_code == 201, res.text
         user = res.json()
         token = c.cookies.get("tp_token")
+        # Ollama is on by default for a new user, so it has to be switched off explicitly.
         if rules_only:
             off = await c.put(f"{API}/ai/providers/ollama", json={"enabled": False})
             assert off.status_code == 200, off.text
@@ -159,4 +173,5 @@ async def user(client):
 
 @pytest.fixture
 async def auth(user) -> dict[str, str]:
+    """Bearer header for the ``user`` fixture, for calls that should not rely on the cookie."""
     return {"Authorization": f"Bearer {user['token']}"}

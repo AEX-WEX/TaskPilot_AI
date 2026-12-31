@@ -1,7 +1,13 @@
+"""Fixed facts about each supported AI provider: label, default model, default URL, help text.
+
+The router uses it for defaults and ``services/ai_config.py`` for the settings screen. A user's own
+choices are in the ``provider_configs`` table and win over these values.
+"""
 from __future__ import annotations
 
 from app.core.config import settings
 
+# The key is the provider name stored in the database. The order here is also the default order of cloud providers.
 PROVIDER_INFO: dict[str, dict] = {
     "ollama": {
         "label": "Ollama (local)",
@@ -69,6 +75,7 @@ PROVIDER_INFO: dict[str, dict] = {
     },
 }
 
+# Local models suggested to the user, with the memory each one needs.
 LOCAL_RECOMMENDATIONS = [
     {"name": "qwen3:4b", "size": "2.5 GB", "needs": "4 GB VRAM or 8 GB RAM", "best_for": "Default: structured extraction, classification, planning"},
     {"name": "llama3.2:3b", "size": "2.0 GB", "needs": "4 GB VRAM or 6 GB RAM", "best_for": "Lightweight fallback on low-memory machines"},

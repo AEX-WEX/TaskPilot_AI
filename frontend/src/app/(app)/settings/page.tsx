@@ -1,3 +1,14 @@
+/**
+ * Settings page (/settings): one long page with five sections, each a component that loads and saves its own data.
+ *
+ * - AccountSection: name, timezone, password.
+ * - AISection: AI mode, local model, cloud consent.
+ * - ProvidersSection: model providers, their keys and health, and usage.
+ * - PreferencesSection: working hours, reminders, summaries, focus categories.
+ * - DataSection: export, import, clearing finished tasks, Gmail connection.
+ *
+ * Key rules: cloud providers are only used with the user's consent, and API keys never come back from the server in full.
+ */
 "use client";
 
 import * as React from "react";
@@ -50,6 +61,7 @@ import { useUI } from "@/stores/ui";
 // Small helpers
 // ---------------------------------------------------------------------------
 
+/** Frame shared by all sections: icon, title, description and optional buttons on the right. */
 function Card({
   id,
   icon,
@@ -85,6 +97,7 @@ function Card({
   );
 }
 
+/** Timezones for the select. Always includes the saved one, even if this browser does not know it. */
 function timezoneList(current?: string): string[] {
   let list: string[] = [];
   try {
@@ -93,6 +106,7 @@ function timezoneList(current?: string): string[] {
   } catch {
     list = [];
   }
+  // Older browsers cannot list timezones, so offer common ones.
   if (!list.length) {
     list = [
       "UTC", "Asia/Kolkata", "Asia/Dubai", "Asia/Singapore", "Asia/Tokyo", "Europe/London", "Europe/Berlin", "Europe/Paris",
@@ -107,11 +121,13 @@ function timezoneList(current?: string): string[] {
 // Account
 // ---------------------------------------------------------------------------
 
+/** Name, timezone and password. The email is shown but cannot be changed. */
 function AccountSection() {
   const me = useMe();
   const qc = useQueryClient();
   const [name, setName] = React.useState("");
   const [timezone, setTimezone] = React.useState("UTC");
+  // True once the form was filled from the server, so a later refetch does not overwrite what the user is typing.
   const [loaded, setLoaded] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [curPw, setCurPw] = React.useState("");
@@ -130,6 +146,7 @@ function AccountSection() {
   const zones = React.useMemo(() => timezoneList(me.data?.timezone), [me.data?.timezone]);
   const dirty = !!me.data && (name.trim() !== me.data.name || timezone !== me.data.timezone);
 
+  /** Saves name and timezone, and puts the updated user in the cache so the whole app sees it. */
   async function saveProfile() {
     if (!name.trim()) {
       toast.error("Name can't be empty.");
@@ -147,6 +164,7 @@ function AccountSection() {
     }
   }
 
+  /** Changes the password. The server checks the current one. The fields are emptied only on success. */
   async function changePassword() {
     if (newPw.length < 8) {
       toast.error("New password must be at least 8 characters.");
@@ -179,6 +197,7 @@ function AccountSection() {
         </div>
       ) : (
         <div className="grid gap-5 lg:grid-cols-2">
+          {/* Profile */}
           <div className="space-y-3.5">
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Name" htmlFor="acc-name">
@@ -202,6 +221,7 @@ function AccountSection() {
             </Button>
           </div>
 
+          {/* Password. A real form, so Enter works and password managers recognise it. */}
           <form
             className="space-y-3 rounded-2xl border border-line bg-surface-2/40 p-4"
             onSubmit={(e) => {
@@ -237,9 +257,11 @@ function AccountSection() {
 // AI settings
 // ---------------------------------------------------------------------------
 
+/** How the copilot picks a model, its limits, and whether cloud providers may be used at all. */
 function AISection() {
   const qc = useQueryClient();
   const ai = useAISettings();
+  // Local copy of the settings while editing. null until they are loaded.
   const [form, setForm] = React.useState<AISettings | null>(null);
   const [saving, setSaving] = React.useState(false);
 
@@ -247,6 +269,7 @@ function AISection() {
     if (ai.data && !form) setForm(ai.data);
   }, [ai.data, form]);
 
+  /** Saves the settings, then reloads all AI data, because the active providers depend on them. */
   async function save(patch: Partial<AISettings>, message = "AI settings saved.") {
     setSaving(true);
     try {
@@ -278,6 +301,7 @@ function AISection() {
   }
 
   const dirty = JSON.stringify(form) !== JSON.stringify(ai.data);
+  // The chosen mode can use the cloud, but consent is off. The backend then stays local, so say it clearly.
   const needsConsent = form.mode !== "local_only" && !form.cloud_consent;
   const cloudModes = form.mode === "cloud_preferred";
 
@@ -288,6 +312,7 @@ function AISection() {
       title="AI mode & local model"
       description="TaskPilot runs on your own machine by default. Choose how the copilot picks a model, tune timeouts, and decide explicitly whether cloud providers may ever be used."
     >
+      {/* AI mode */}
       <div className="mb-4 grid gap-2.5 md:grid-cols-3" role="radiogroup" aria-label="AI mode">
         {AI_MODES.map((m) => {
           const active = form.mode === m.value;
@@ -328,6 +353,7 @@ function AISection() {
         </div>
       ) : null}
 
+      {/* Local model and call limits */}
       <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
         <Field label="Local model (Ollama)" htmlFor="ai-model" hint="Exact Ollama tag, e.g. qwen3:4b." className="sm:col-span-2">
           <Input id="ai-model" list="ai-model-list" value={form.local_model} onChange={(e) => setForm({ ...form, local_model: e.target.value })} maxLength={160} />
@@ -348,6 +374,7 @@ function AISection() {
         </Field>
       </div>
 
+      {/* Suggestions; a click fills in the model name */}
       <div className="mt-3 rounded-xl border border-line bg-surface-2/50 px-3.5 py-2.5">
         <div className="eyebrow !mb-1 !text-[10px]">Recommended models</div>
         <ul className="grid gap-1 md:grid-cols-2">
@@ -362,6 +389,7 @@ function AISection() {
         </ul>
       </div>
 
+      {/* Switches: fallback, cloud consent, semantic search */}
       <div className="mt-4 grid gap-3 sm:grid-cols-3">
         <div className="flex items-start justify-between gap-3 rounded-xl border border-line p-3">
           <div>
@@ -386,6 +414,7 @@ function AISection() {
         </div>
       </div>
 
+      {/* Nothing above is saved until this button is pressed */}
       <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
         {dirty ? (
           <Button variant="ghost" size="sm" onClick={() => setForm(ai.data ?? null)} disabled={saving}>
@@ -404,6 +433,10 @@ function AISection() {
 // Providers
 // ---------------------------------------------------------------------------
 
+/**
+ * State of the provider dialog. Numbers are kept as text, so an empty field can mean "use the global setting".
+ * apiKey only holds a newly typed key. The saved key is never loaded; "masked" is a shortened version to show.
+ */
 interface ProviderForm {
   provider: string;
   label: string;
@@ -424,6 +457,7 @@ interface ProviderForm {
   knownModels: string[];
 }
 
+/** Badge colour for a provider's health status. Not used at the moment. */
 function statusTone(status?: string): "pine" | "orange" | "amber" | "slate" | "aster" {
   if (status === "ok" || status === "healthy" || status === "online") return "pine";
   if (status === "error" || status === "unhealthy" || status === "unreachable") return "orange";
@@ -432,20 +466,25 @@ function statusTone(status?: string): "pine" | "orange" | "amber" | "slate" | "a
   return "slate";
 }
 
+/** List of model providers with health and test buttons, the usage overview, and the dialog to configure one. */
 function ProvidersSection() {
   const qc = useQueryClient();
   const providers = useProviders();
   const usage = useAIUsage(30);
   const [refreshing, setRefreshing] = React.useState(false);
+  // The provider being tested, and the last test result of each. Results are not kept after leaving the page.
   const [testing, setTesting] = React.useState<string | null>(null);
   const [results, setResults] = React.useState<Record<string, ProviderTestOut>>({});
+  // The provider open in the dialog; null = closed.
   const [editing, setEditing] = React.useState<ProviderForm | null>(null);
   const [saving, setSaving] = React.useState(false);
 
+  /** Asks the server to check every provider again instead of using its cached answers. */
   async function refresh() {
     setRefreshing(true);
     try {
       const fresh = await refreshProviderHealth();
+      // Same key as useProviders() uses, so the list below updates without another request.
       qc.setQueryData(["ai", "providers", false], fresh);
       toast.success("Provider health refreshed.");
     } catch (err) {
@@ -455,6 +494,7 @@ function ProvidersSection() {
     }
   }
 
+  /** Tests the connection with the saved configuration. Does not ask the model to write anything. */
   async function runTest(p: ProviderConfig) {
     setTesting(p.provider);
     try {
@@ -470,6 +510,7 @@ function ProvidersSection() {
     }
   }
 
+  /** Opens the dialog, filled with the saved values. */
   function openEdit(p: ProviderConfig) {
     setEditing({
       provider: p.provider,
@@ -492,6 +533,7 @@ function ProvidersSection() {
     });
   }
 
+  /** Saves the provider. The server encrypts the key and checks the health again. */
   async function saveProvider() {
     if (!editing) return;
     const f = editing;
@@ -499,6 +541,7 @@ function ProvidersSection() {
       toast.error(`${f.label} needs an API key before it can be enabled.`);
       return;
     }
+    // null clears a value, so the provider falls back to its default.
     const body: Record<string, unknown> = {
       enabled: f.enabled,
       model: f.model.trim() || null,
@@ -507,6 +550,7 @@ function ProvidersSection() {
       timeout_seconds: f.timeout.trim() === "" ? null : Number(f.timeout),
       max_tokens: f.maxTokens.trim() === "" ? null : Number(f.maxTokens),
     };
+    // Only send a key when a new one was typed. Leaving it out keeps the stored key.
     if (f.apiKey.trim()) body.api_key = f.apiKey.trim();
     if (f.clearKey) body.clear_api_key = true;
     setSaving(true);
@@ -544,6 +588,7 @@ function ProvidersSection() {
         <ErrorState message={errorMessage(providers.error)} onRetry={() => void providers.refetch()} />
       ) : (
         <div className="space-y-2">
+          {/* One card per provider. "In active chain" means the router may use it with the current mode and consent. */}
           {(providers.data ?? []).map((p) => {
             const health = p.health ?? {};
             const res = results[p.provider];
@@ -577,10 +622,12 @@ function ProvidersSection() {
                         </Badge>
                       ) : null}
                     </div>
+                    {/* Model and address */}
                     <div className="mono mt-1.5 truncate text-[11.5px] text-ink-2">
                       {p.model || p.suggested_model || "no model set"}
                       <span className="text-muted"> · {p.base_url || p.default_base_url || "default endpoint"}</span>
                     </div>
+                    {/* Health, stored key, circuit breaker and last test */}
                     <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px]">
                       <span className="inline-flex items-center gap-1">
                         {health.status === "ok" || health.status === "healthy" || health.status === "online" ? (
@@ -603,6 +650,7 @@ function ProvidersSection() {
                           <ShieldCheck className="h-3 w-3 text-pine" /> key {p.api_key_masked || "stored"}
                         </span>
                       ) : null}
+                      {/* After repeated failures the router stops using a provider for a while; the circuit is then not "closed". */}
                       {circuitState !== "closed" && circuitState !== "ok" ? (
                         <span className="mono inline-flex items-center gap-1 text-amber">circuit {circuitState}</span>
                       ) : null}
@@ -731,6 +779,7 @@ function ProvidersSection() {
               </Field>
             </div>
 
+            {/* Local models need no key, so show how to install one instead */}
             {!editing.isLocal ? (
               <Field
                 label="API key"
@@ -752,6 +801,7 @@ function ProvidersSection() {
                   placeholder={editing.hasKey ? "•••••••• (stored)" : "Paste your API key"}
                   disabled={editing.clearKey}
                 />
+                {/* Removing the stored key and typing a new one exclude each other */}
                 {editing.hasKey ? (
                   <label className="mt-1.5 inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-ink-2">
                     <input
@@ -771,6 +821,7 @@ function ProvidersSection() {
               </p>
             )}
 
+            {/* Limits for this provider only */}
             <div className="grid gap-3 sm:grid-cols-3">
               <Field label="Temperature" htmlFor="pv-temp" hint="Overrides the global default.">
                 <Input id="pv-temp" type="number" min={0} max={1.5} step={0.1} value={editing.temperature} onChange={(e) => setEditing({ ...editing, temperature: e.target.value })} placeholder="default" />
@@ -793,24 +844,28 @@ function ProvidersSection() {
 // Preferences + notifications
 // ---------------------------------------------------------------------------
 
+/** Working hours, reminder time, daily and weekly summaries, browser notifications and focus categories. */
 function PreferencesSection() {
   const qc = useQueryClient();
   const prefs = usePreferences();
   const categories = useCategories();
   const [form, setForm] = React.useState<Preferences | null>(null);
   const [saving, setSaving] = React.useState(false);
+  // What the browser allows. This is separate from the saved on/off setting; both are needed to show a notification.
   const [permission, setPermission] = React.useState<NotificationPermission | "unsupported">("default");
 
   React.useEffect(() => {
     if (prefs.data && !form) setForm(prefs.data);
   }, [prefs.data, form]);
 
+  // Read in an effect, because the server that renders the page first has no Notification object.
   React.useEffect(() => {
     if (typeof window === "undefined") return;
     if (!("Notification" in window)) setPermission("unsupported");
     else setPermission(Notification.permission);
   }, []);
 
+  /** Saves only the fields shown here. Priority weights belong to the same record but are left alone. */
   async function save() {
     if (!form) return;
     setSaving(true);
@@ -856,6 +911,7 @@ function PreferencesSection() {
   const dirty = JSON.stringify(form) !== JSON.stringify(prefs.data);
   const cats = categories.data ?? [];
 
+  /** Shows the browser's permission question. If the user says no, reminders still appear inside the app. */
   async function askPermission() {
     if (typeof window === "undefined" || !("Notification" in window)) return;
     const res = await Notification.requestPermission();
@@ -864,6 +920,7 @@ function PreferencesSection() {
     else toast.message("Browser notifications were not granted — in-app notifications still work.");
   }
 
+  /** Adds or removes a working day. The number is the position in WEEKDAYS. */
   function toggleWorkday(i: number) {
     setForm((prev) => {
       if (!prev) return prev;
@@ -887,6 +944,7 @@ function PreferencesSection() {
       title="Planning preferences & reminders"
       description="Working hours shape suggested time slots, reminder lead time drives due-soon notifications, and focus categories get extra weight in the prioritisation mix."
     >
+      {/* Working hours and reminder time */}
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="space-y-3.5 rounded-2xl border border-line p-3.5">
           <div className="text-[13px] font-semibold text-ink">Working hours</div>
@@ -929,6 +987,7 @@ function PreferencesSection() {
           </Field>
         </div>
 
+        {/* Summaries and browser notifications */}
         <div className="space-y-3.5 rounded-2xl border border-line p-3.5">
           <div className="text-[13px] font-semibold text-ink">Summaries & notifications</div>
           <div className="flex items-center justify-between gap-3">
@@ -998,6 +1057,7 @@ function PreferencesSection() {
         </div>
       </div>
 
+      {/* Focus categories: they raise the priority score of their tasks */}
       <div className="mt-4">
         <Label>Focus categories</Label>
         <p className="mb-2 text-[11.5px] text-muted">Selected categories get extra weight when the priority engine scores tasks.</p>
@@ -1023,6 +1083,7 @@ function PreferencesSection() {
         </div>
       </div>
 
+      {/* Save or discard */}
       <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
         {dirty ? (
           <Button variant="ghost" size="sm" onClick={() => setForm(prefs.data ?? null)} disabled={saving}>
@@ -1041,6 +1102,7 @@ function PreferencesSection() {
 // Data, Gmail, shortcuts
 // ---------------------------------------------------------------------------
 
+/** Export and import, clearing finished tasks, and the Gmail connection used to send email drafts. */
 function DataSection() {
   const qc = useQueryClient();
   const refresh = useRefreshTasks();
@@ -1048,6 +1110,7 @@ function DataSection() {
   const setShortcutsOpen = useUI((s) => s.setShortcutsOpen);
   const fileRef = React.useRef<HTMLInputElement>(null);
   const [exporting, setExporting] = React.useState(false);
+  // A chosen file is read and kept here first. It is only sent after the user has seen what is in it.
   const [importData, setImportData] = React.useState<Record<string, unknown> | null>(null);
   const [importName, setImportName] = React.useState("");
   const [importMode, setImportMode] = React.useState<"merge" | "replace">("merge");
@@ -1063,12 +1126,14 @@ function DataSection() {
     if (!g) return;
     if (g === "connected") toast.success("Gmail connected. You can now send drafts with explicit approval.");
     else toast.error(`Gmail connection failed${sp.get("reason") ? `: ${sp.get("reason")}` : "."}`);
+    // Clean the address, so a page refresh does not show the message again.
     sp.delete("gmail");
     sp.delete("reason");
     const q = sp.toString();
     window.history.replaceState({}, "", `${window.location.pathname}${q ? `?${q}` : ""}`);
   }, []);
 
+  /** Downloads all data as one JSON file. The file is made in the browser with a temporary link. */
   async function exportData() {
     setExporting(true);
     try {
@@ -1088,6 +1153,7 @@ function DataSection() {
     }
   }
 
+  /** Reads the chosen file and checks that it is a JSON object. The server checks its content on import. */
   function pickImport(file: File) {
     const reader = new FileReader();
     reader.onload = () => {
@@ -1104,6 +1170,10 @@ function DataSection() {
     reader.readAsText(file);
   }
 
+  /**
+   * Sends the file to the server. "merge" adds to the current data; "replace" deletes the current data first.
+   * Afterwards every query is reloaded, because an import can change anything.
+   */
   async function runImport() {
     if (!importData) return;
     setImporting(true);
@@ -1118,6 +1188,7 @@ function DataSection() {
       refresh();
       setImportData(null);
       setImportName("");
+      // Empty the input, otherwise choosing the same file again would not trigger a change event.
       if (fileRef.current) fileRef.current.value = "";
     } catch (err) {
       toast.error(errorMessage(err));
@@ -1126,6 +1197,7 @@ function DataSection() {
     }
   }
 
+  /** Moves all finished tasks to the trash. */
   async function clearCompleted() {
     setClearing(true);
     try {
@@ -1140,6 +1212,7 @@ function DataSection() {
     }
   }
 
+  /** Leaves the app for Google's consent page. Google sends the user back to this page (see the effect above). */
   async function connectGmail() {
     try {
       const res = await api.get<{ auth_url: string | null; configured: boolean }>("/integrations/gmail/connect");
@@ -1150,6 +1223,7 @@ function DataSection() {
     }
   }
 
+  /** Makes the server forget the Gmail tokens. Drafts are kept. */
   async function disconnectGmail() {
     try {
       await api.del("/integrations/gmail");
@@ -1165,6 +1239,7 @@ function DataSection() {
   return (
     <>
       <div className="grid gap-4 lg:grid-cols-2">
+        {/* Export, import, clear */}
         <Card
           icon={<Database />}
           eyebrow="Portability"
@@ -1176,6 +1251,7 @@ function DataSection() {
               <Button variant="outline" size="sm" loading={exporting} onClick={() => void exportData()}>
                 <Download className="h-3.5 w-3.5" /> Export all data
               </Button>
+              {/* The styled button opens the real file input, which is not shown */}
               <Button variant="outline" size="sm" onClick={() => fileRef.current?.click()}>
                 <Upload className="h-3.5 w-3.5" /> Choose export file…
               </Button>
@@ -1194,6 +1270,7 @@ function DataSection() {
               </Button>
             </div>
 
+            {/* Preview of the chosen file, with the choice between merge and replace */}
             {importData ? (
               <div className="animate-rise rounded-2xl border border-orange/35 bg-orange-soft/30 p-3.5">
                 <div className="text-[13px] font-semibold text-ink">Ready to import {importName}</div>
@@ -1244,6 +1321,7 @@ function DataSection() {
           </div>
         </Card>
 
+        {/* Gmail */}
         <Card
           icon={<Mail />}
           eyebrow="Optional integration"
@@ -1304,6 +1382,7 @@ function DataSection() {
 // Page
 // ---------------------------------------------------------------------------
 
+// Links at the top of the page. Each id matches a wrapper below.
 const SECTIONS = [
   { id: "account", label: "Account" },
   { id: "ai", label: "AI & local model" },

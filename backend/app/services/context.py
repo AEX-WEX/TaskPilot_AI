@@ -1,7 +1,10 @@
 """Database-grounded context snapshots for the assistant.
 
 Everything the LLM sees about the user's data comes from these functions, scoped to the
-authenticated user. Nothing here calls a model.
+authenticated user. Nothing here calls a chat model.
+
+build_context runs in the graph's context_retrieval step. The rule-based answers in app/agents/answers.py
+and the prompts both read its result.
 """
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ from app.services.embeddings import semantic_search
 
 
 def _task_brief(task: Task, tz_name: str, now: datetime) -> dict:
+    """Small JSON-safe view of a task. Notes and description are only flags here, to keep the prompt short."""
     due = ensure_utc(task.due_at)
     local_due = None
     if due is not None:
@@ -70,6 +74,7 @@ async def build_context(
     stmt = select(Task).where(Task.user_id == user.id, Task.parent_id.is_(None))
     if only_task_ids:
         stmt = stmt.where(Task.id.in_([uuid.UUID(i) for i in only_task_ids]))
+        # The user picked these tasks by hand, so show all of them.
         max_per_bucket = len(only_task_ids)
     rows = list(
         (await db.execute(stmt.order_by(Task.position.asc(), Task.created_at.asc()).limit(1500))).unique().scalars().all()
@@ -79,6 +84,7 @@ async def build_context(
     due_today = [t for t in active if t.due_at is not None and start <= ensure_utc(t.due_at) < end]
     upcoming = [t for t in active if t.due_at is not None and ensure_utc(t.due_at) >= end]
     inbox = [t for t in active if t.due_at is None]
+    # P0 and P1, most important first. Tasks without a due date go last inside each priority.
     high = sorted([t for t in active if int(t.priority) <= 1], key=lambda t: (int(t.priority), ensure_utc(t.due_at) or datetime.max.replace(tzinfo=timezone.utc)))
     top_ranked = sorted(
         active,
@@ -102,6 +108,7 @@ async def build_context(
         "now_local": local.strftime("%A, %d %B %Y, %H:%M"),
         "timezone": tz_name,
         "user_name": user.name,
+        # Counts cover all matching tasks, while the lists below are cut to max_per_bucket.
         "counts": {
             "active": len(active),
             "overdue": len(overdue),
@@ -136,6 +143,7 @@ async def build_context(
             **context,
         }
     elif query:
+        # Tasks that look related to the user's question.
         context["search_matches"] = await semantic_search(db, user.id, query, limit=6)
     if include_apps:
         apps = list(
@@ -177,6 +185,7 @@ def fmt_task_brief(b: dict) -> str:
 
 
 def format_task_list(tasks: list[dict], *, empty: str) -> str:
+    """Numbered Markdown list of task briefs for a chat reply, or `empty` when there are none."""
     if not tasks:
         return empty
     lines = []

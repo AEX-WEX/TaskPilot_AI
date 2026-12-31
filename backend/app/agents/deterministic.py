@@ -3,6 +3,10 @@
 This module is the always-available brain of TaskPilot: it splits multi-task sentences, parses
 common deadline expressions and classifies tasks without any LLM. The AI pipeline uses the same
 date parser and falls back to this module whenever providers fail.
+
+Main entry points: ``extract_tasks_deterministic`` (whole message to draft tasks) and
+``parse_due_expression`` (one phrase to a UTC time). Both are called from app/agents/pipeline.py.
+Dates are worked out in the user's timezone and returned in UTC. Nothing here uses the database.
 """
 from __future__ import annotations
 
@@ -29,6 +33,8 @@ _MONTHS = {
 _MONTH_RE = r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
 _WD_RE = r"(monday|mon|tuesday|tues|tue|wednesday|wed|thursday|thurs|thu|friday|fri|saturday|sat|sunday|sun)"
 _TIME_TAIL = r"(?:\s*(?:at|by|before|around|@)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b)?"
+# Verbs that can start a task. "and" splits a sentence only when one of these follows it, so
+# "buy milk and eggs" stays one task but "buy milk and call mom" becomes two.
 _TASK_VERBS = (
     "send|submit|follow up|follow-up|prepare|complete|finish|call|email|e-mail|pay|buy|book|schedule|review|"
     "reply|apply|update|fix|build|create|write|draft|plan|study|learn|research|clean|renew|check|ask|confirm|"
@@ -36,6 +42,7 @@ _TASK_VERBS = (
     "upload|download|backup|file|reserve|attend|join|make|do|get|start|set|finalize|polish|sign|remind me to|"
     "respond|chase|ping|review|print|pack|pay off|renew|return|drop off|pick up"
 )
+# Polite openings such as "remind me to". They are removed from the task title.
 _PREFIX_RE = re.compile(
     r"^\s*(?:please\s+|also\s+|and\s+)*(?:remind me to|don'?t forget to|remember to|i need to|i have to|i must|i should|todo:?|task:?)\s+",
     re.I,
@@ -60,6 +67,8 @@ _HASHTAG_RE = re.compile(r"(?<!\w)#([a-zA-Z0-9_\-]{2,32})")
 _HABIT_RE = re.compile(r"\b(?:every day|daily|each day|every weekday|every week|weekly|every month|monthly)\b", re.I)
 
 
+# Result of the date parser. due_at is None when the text holds no date. phrase is the exact text that
+# matched, so callers can remove it from the title. delta is set for "in/after N ..." phrases.
 @dataclass
 class DueInfo:
     due_at: datetime | None = None
@@ -70,6 +79,7 @@ class DueInfo:
 
 
 def _num(token: str) -> int | None:
+    """Turn "3" or "three" into 3. Returns None for an unknown word."""
     token = token.strip().lower()
     if token.isdigit():
         return int(token)
@@ -77,6 +87,7 @@ def _num(token: str) -> int | None:
 
 
 def _extract_time_parts(ampm: str | None, hour_s: str | None, minute_s: str | None) -> tuple[int, int] | None:
+    """Convert matched time text to (hour, minute) on the 24-hour clock, or None if it is not a real time."""
     if hour_s is None:
         return None
     hour = int(hour_s)
@@ -97,13 +108,17 @@ def _extract_time_parts(ampm: str | None, hour_s: str | None, minute_s: str | No
 
 
 def _time_tail(pattern_match: re.Match | None, text: str, pos: int) -> tuple[tuple[int, int] | None, str, bool]:
-    """Look for an optional time expression ('at 3pm', 'by 14:30') right after a date phrase."""
+    """Look for an optional time expression ('at 3pm', 'by 14:30') right after a date phrase.
+
+    Returns (time, matched text, found). ``pattern_match`` is not used."""
+    # Only the next 40 characters: a time further away belongs to something else.
     tail = text[pos:pos + 40]
     m = re.match(r"^\s*(?:,?\s*)(?:at|by|before|around|@)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", tail, re.I)
     if m:
         parsed = _extract_time_parts(m.group(3), m.group(1), m.group(2))
         if parsed:
             return parsed, tail[:m.end()], True
+    # Without "at" or "by", am/pm is required. Otherwise any number after a date would be read as a time.
     m = re.match(r"^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", tail, re.I)
     if m:
         parsed = _extract_time_parts(m.group(3), m.group(1), m.group(2))
@@ -116,7 +131,10 @@ def parse_due_expression(text: str, now: datetime, tz_name: str = "UTC") -> DueI
     """Parse common English deadline expressions into an aware UTC datetime.
 
     Deadlines are only produced when the text actually contains a date/time expression; nothing
-    is invented here.
+    is invented here. An empty ``DueInfo`` means no date was found.
+
+    The patterns are tried in order and the first match wins. "Tomorrow" and "Friday" mean the user's
+    local day, so ``tz_name`` matters. Most dates without a time get 09:00 local.
     """
     now = ensure_utc(now) or datetime.now(timezone.utc)
     assert now is not None
@@ -132,6 +150,7 @@ def parse_due_expression(text: str, now: datetime, tz_name: str = "UTC") -> DueI
     if m:
         n = _num(m.group(1)) or 1
         unit = m.group(2)
+        # A month counts as 30 days here.
         delta = timedelta(days=n) if unit == "day" else (timedelta(weeks=n) if unit == "week" else timedelta(days=30 * n))
         return finish(local + delta, m.group(0), "after", delta, has_time=False)
 
@@ -156,9 +175,10 @@ def parse_due_expression(text: str, now: datetime, tz_name: str = "UTC") -> DueI
         prefix = (m.group(1) or "").lower()
         target_wd = _WEEKDAYS[m.group(2)]
         delta_days = (target_wd - local.weekday()) % 7
+        # A weekday is always in the future: the name of today means the same day next week.
+        # "next friday" and "friday" give the same date.
         if delta_days == 0:
             delta_days = 7
-        # If the phrase is part of "next week", let that pattern handle it.
         base_date = local.date() + timedelta(days=delta_days)
         time_parts, tail, has_time = _time_tail(None, text, m.end())
         hour, minute = time_parts if time_parts else (9, 0)
@@ -180,10 +200,12 @@ def parse_due_expression(text: str, now: datetime, tz_name: str = "UTC") -> DueI
         except ValueError:
             when = None
         if when is not None:
+            # No year given and the date has passed: the user means next year.
             if m.group(3) is None and when < local - timedelta(minutes=1):
                 try:
                     when = when.replace(year=year + 1)
                 except ValueError:
+                    # 29 February does not exist next year, so the past date stays.
                     pass
             return finish(when, text[m.start():m.end()] + tail, "absolute", has_time=has_time)
 
@@ -214,6 +236,7 @@ def parse_due_expression(text: str, now: datetime, tz_name: str = "UTC") -> DueI
         except ValueError:
             pass
 
+    # 12/31 is read month-first, unless the first number cannot be a month.
     m = re.search(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b", low)
     if m:
         month, day = int(m.group(1)), int(m.group(2))
@@ -233,6 +256,7 @@ def parse_due_expression(text: str, now: datetime, tz_name: str = "UTC") -> DueI
         except ValueError:
             pass
 
+    # "day after tomorrow" must be tested before "tomorrow", which it contains.
     # 6. Relative day words
     for word, day_offset, default_hour in (
         ("day after tomorrow", 2, 9), ("tomorrow", 1, 9), ("today", 0, 18), ("tonight", 0, 21),
@@ -244,10 +268,12 @@ def parse_due_expression(text: str, now: datetime, tz_name: str = "UTC") -> DueI
                 hour, minute = time_parts
             else:
                 hour = default_hour
+                # After 18:00 the usual "today" deadline has passed, so use the end of the day.
                 if word == "today" and local.hour >= 18:
                     hour = 23
                 minute = 59 if (word == "today" and not has_time and local.hour >= 18) else 0
             when = datetime.combine(local.date() + timedelta(days=day_offset), dtime(hour, minute), tzinfo=tz)
+            # The requested time is already over: move it later so the task is not overdue when created.
             if word in ("today", "tonight") and when <= local:
                 if word == "today":
                     when = datetime.combine(local.date(), dtime(23, 59), tzinfo=tz)
@@ -274,16 +300,19 @@ def parse_due_expression(text: str, now: datetime, tz_name: str = "UTC") -> DueI
         month_index = local.month - 1 + 1
         year = local.year + month_index // 12
         month = month_index % 12 + 1
+        # Keep the day of the month, but limit it to the length of next month (31 Jan becomes 28 or 29 Feb).
         day = min(local.day, [31, 29 if year % 4 == 0 and (year % 100 != 0 or year % 400 == 0) else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1])
         when = datetime(year, month, day, 9, 0, tzinfo=tz)
         return finish(when, m.group(0), "relative")
     m = re.search(r"\bthis weekend\b", low)
     if m:
+        # The coming Saturday. On a Saturday this gives the next one.
         days_ahead = (5 - local.weekday()) % 7 or 7
         when = datetime.combine(local.date() + timedelta(days=days_ahead), dtime(10, 0), tzinfo=tz)
         return finish(when, m.group(0), "absolute")
 
     # 7. Time-only: "at 5pm", "before 14:30"
+    # am/pm or minutes are required, so "by 5" alone is not taken as a time.
     m = re.search(r"\b(?:at|by|before|around|@)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", low)
     if not m:
         m = re.search(r"\b(?:at|by|before|around|@)\s*(\d{1,2}):(\d{2})\b", low)
@@ -296,6 +325,7 @@ def parse_due_expression(text: str, now: datetime, tz_name: str = "UTC") -> DueI
     if parsed:
         hour, minute = parsed
         when = datetime.combine(local.date(), dtime(hour, minute), tzinfo=tz)
+        # That time has passed today, so it means tomorrow.
         if when <= local:
             when += timedelta(days=1)
         return finish(when, m.group(0), "time_only", has_time=True)
@@ -304,6 +334,7 @@ def parse_due_expression(text: str, now: datetime, tz_name: str = "UTC") -> DueI
 
 
 def _clean_title(segment: str, phrase: str) -> str:
+    """Make a title from a text segment: drop the date phrase, lead-in words and loose ends."""
     title = segment
     if phrase:
         # remove the exact phrase (case-insensitive) once
@@ -312,8 +343,10 @@ def _clean_title(segment: str, phrase: str) -> str:
     title = _PLAN_MAKE_RE.sub("", title)
     title = _PREFIX_RE.sub("", title)
     title = re.sub(r"\s+", " ", title).strip()
+    # Removing a date can leave its preposition at the end ("Send report by").
     title = re.sub(r"\s+(?:by|on|at|before|due|until|for)$", "", title, flags=re.I).strip()
     title = title.strip(" .,;:-–—")
+    # Nothing is left after cleaning, so use the original words.
     if not title:
         title = segment.strip(" .,;:-–—")
     if title and title[0].islower():
@@ -322,6 +355,7 @@ def _clean_title(segment: str, phrase: str) -> str:
 
 
 def _parse_estimate(segment: str) -> int | None:
+    """Effort in minutes from text such as "for 2 hours" or "takes 30 min", or None."""
     m = re.search(r"\b(?:for|takes?|about|approx\.?)\s+(\d+(?:\.\d+)?)\s*(minutes?|mins?|m|hours?|hrs?|h)\b", segment, re.I)
     if not m:
         return None
@@ -338,6 +372,7 @@ def split_task_text(text: str) -> list[str]:
     text = (text or "").strip()
     if not text:
         return []
+    # First split on lines, semicolons and bullets, then on commas and "then", then on "and" + verb.
     blocks = re.split(r"[\n;]+|(?:^|\s)[-*•]\s+", text)
     parts: list[str] = []
     for block in blocks:
@@ -360,7 +395,9 @@ def split_task_text(text: str) -> list[str]:
 
 
 def _detect_recurrence(segment: str) -> dict | None:
+    """Repeat rule for phrases such as "every day" or "every 3 days", or None if the task does not repeat."""
     low = segment.lower()
+    # "every weekday" goes first so that it is stored as Monday to Friday.
     if re.search(r"\bevery weekday\b", low):
         return {"freq": "weekdays", "interval": 1}
     if re.search(r"\b(?:every?\s?day|daily|each day)\b", low):  # also "everyday", "everday"
@@ -387,7 +424,10 @@ def extract_tasks_deterministic(
     tz_name: str,
     categories: list[Category],
 ) -> list[dict]:
-    """Extract task drafts without an LLM. Each draft contains a resolved Category object."""
+    """Extract task drafts without an LLM. Each draft contains a resolved Category object.
+
+    Returns plain dicts, one per segment, and saves nothing. ``due_at`` is a datetime here; the pipeline
+    converts it to text. ``depends_on_index`` points to an earlier draft in the same list."""
     now = ensure_utc(now) or datetime.now(timezone.utc)
     assert now is not None
     segments = split_task_text(text)
@@ -396,6 +436,7 @@ def extract_tasks_deterministic(
         due = parse_due_expression(segment, now, tz_name)
         tags = _HASHTAG_RE.findall(segment)
         recurrence = _detect_recurrence(segment)
+        # The date and the repeat are stored in their own fields, so they leave the title.
         wording = re.sub(re.escape(due.phrase), " ", segment, count=1, flags=re.I) if due.phrase else segment
         if recurrence:
             wording = " ".join(_REPEAT_PHRASE_RE.sub(" ", wording).split()) or wording
@@ -405,6 +446,7 @@ def extract_tasks_deterministic(
         if not title:
             title = _clean_title(segment, "")
         classification: ClassificationResult = classify_text(segment, categories)
+        # "Follow up" or "chase" makes sense only after the task mentioned just before it.
         depends_on_index = None
         if idx > 0 and re.search(r"\b(follow[\s-]?up|follow up with|check in with|chase|ping)\b", segment, re.I):
             depends_on_index = idx - 1

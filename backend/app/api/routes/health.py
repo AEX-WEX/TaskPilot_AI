@@ -1,3 +1,8 @@
+"""Health and version endpoints. They are public, so they must not return secrets.
+
+/ready is polled by scripts/start.ps1. The Docker health check uses the separate /health in
+``app.main``.
+"""
 from __future__ import annotations
 
 import platform
@@ -15,6 +20,7 @@ from app.llm_providers.registry import LOCAL_RECOMMENDATIONS
 from app.models.user import User
 
 router = APIRouter(tags=["system"])
+# Used for the uptime in /ready.
 _STARTED = time.time()
 
 
@@ -23,6 +29,8 @@ async def health():
     return {"status": "ok", "app": settings.app_name, "version": settings.app_version, "environment": settings.app_env}
 
 
+# Checks that the database answers. The HTTP status is always 200; read "status" to see problems.
+# "checkpointer" tells whether assistant state is stored in Postgres or only in memory.
 @router.get("/ready")
 async def ready(db: AsyncSession = Depends(get_db)):
     checks: dict[str, dict] = {}
@@ -37,6 +45,7 @@ async def ready(db: AsyncSession = Depends(get_db)):
     return {"status": "ready" if ok else "degraded", "checks": checks, "uptime_seconds": round(time.time() - _STARTED, 1)}
 
 
+# Version and environment details. Works with or without a session.
 @router.get("/system/info")
 async def system_info(user: User | None = Depends(get_optional_user)):
     return {

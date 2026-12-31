@@ -1,4 +1,9 @@
-"""Analytics & AI summaries — everything is computed from the user's real task data."""
+"""Analytics & AI summaries — everything is computed from the user's real task data.
+
+Used by the /analytics routes and by the dashboard, which reuses the summary without AI. The numbers are
+always counted in Python. The AI model may only rewrite them as text, and there is a rule-based text when
+no model answers. Days and hours are in the user's timezone. Subtasks are not counted.
+"""
 from __future__ import annotations
 
 from collections import Counter, defaultdict
@@ -25,11 +30,17 @@ def _local_date(dt: datetime, tz) -> str:
 
 
 async def analytics_overview(db: AsyncSession, user: User, *, days: int = 30, now: datetime | None = None) -> dict:
+    """All numbers for the analytics page.
+
+    `days` (limited to 7-180) sets the window for the daily chart, the hour chart and average completion time.
+    The other totals cover all tasks.
+    """
     now = ensure_utc(now) or utcnow()
     assert now is not None
     days = max(7, min(int(days or 30), 180))
     tz = get_zone(user.timezone)
     start_local_date = now.astimezone(tz).date() - timedelta(days=days - 1)
+    # Start at local midnight, then convert to UTC because stored times are UTC.
     window_start = datetime.combine(start_local_date, time.min, tzinfo=tz).astimezone(timezone.utc)
 
     tasks = list(
@@ -106,10 +117,12 @@ async def analytics_overview(db: AsyncSession, user: User, *, days: int = 30, no
     today_local = now.astimezone(tz).date()
     comp_set = set(comp_dates)
     current_streak = 0
+    # Nothing done yet today does not break the streak: start counting from yesterday.
     cursor = today_local if today_local in comp_set else (today_local - timedelta(days=1))
     while cursor in comp_set:
         current_streak += 1
         cursor -= timedelta(days=1)
+    # Longest run of days in a row, over the whole history.
     longest = 0
     run = 0
     prev = None
@@ -127,7 +140,7 @@ async def analytics_overview(db: AsyncSession, user: User, *, days: int = 30, no
         if t.completed_at and ensure_utc(t.completed_at) >= window_start:
             by_hour[ensure_utc(t.completed_at).astimezone(tz).hour] += 1
 
-    # 7-day velocity: last 7 days vs previous 7 days
+    # Recent pace. `last7` counts from the start of today, and `prev7` counts the seven days before today.
     start7, end7 = day_bounds_utc(user.timezone, now)
     week_ago = start7 - timedelta(days=7)
     last7 = sum(1 for t in completed if t.completed_at and week_ago + timedelta(days=7) <= ensure_utc(t.completed_at) < end7)
@@ -137,6 +150,7 @@ async def analytics_overview(db: AsyncSession, user: User, *, days: int = 30, no
         (now - ensure_utc(t.due_at)).total_seconds() / 86400.0 for t in overdue if t.due_at
     ]
     total_closed = len(completed) + len(active)
+    # A completed task without a due date counts as on time here. `on_time_with_due_rate` leaves those out.
     on_time = sum(1 for t in completed if t.completed_at and (t.due_at is None or ensure_utc(t.completed_at) <= ensure_utc(t.due_at)))
     with_due_completed = sum(1 for t in completed if t.due_at is not None and t.completed_at)
 
@@ -185,6 +199,11 @@ def _period_bounds(period: str, tz, now: datetime) -> tuple[datetime, datetime, 
 
 
 async def summary_facts(db: AsyncSession, user: User, *, period: str = "week", now: datetime | None = None) -> dict:
+    """Collect the numbers and task titles that a summary may mention.
+
+    Both the rule-based text and the AI prompt are built only from this dict. Title lists are cut short to keep
+    the prompt small.
+    """
     now = ensure_utc(now) or utcnow()
     assert now is not None
     tz = get_zone(user.timezone)
@@ -193,6 +212,8 @@ async def summary_facts(db: AsyncSession, user: User, *, period: str = "week", n
         (await db.execute(select(Task).where(Task.user_id == user.id, Task.parent_id.is_(None)))).unique().scalars().all()
     )
     active = [t for t in tasks if t.status == "active"]
+    # The period can end in the future (end of this week), so stop at now. The extra second includes a task
+    # completed at this very moment.
     completed_in = [t for t in tasks if t.completed_at and start <= ensure_utc(t.completed_at) < min(end, now + timedelta(seconds=1))]
     created_in = [t for t in tasks if start <= ensure_utc(t.created_at) < min(end, now + timedelta(seconds=1))]
     overdue = [t for t in active if t.due_at is not None and ensure_utc(t.due_at) < now]
@@ -201,7 +222,8 @@ async def summary_facts(db: AsyncSession, user: User, *, period: str = "week", n
     high = sorted([t for t in active if int(t.priority) <= 1], key=lambda t: (int(t.priority), -(t.priority_score or 0)))
     top = sorted(active, key=lambda t: (int(t.priority), -(t.priority_score or 0), ensure_utc(t.due_at) or now + timedelta(days=365)))[:5]
 
-    # Previous period comparison (same length)
+    # Compare with the same length of time just before the period. Only the elapsed part is used, so a
+    # half-finished week is not compared with a full one.
     span = min(end, now) - start
     prev_start = start - span
     prev_completed = sum(1 for t in tasks if t.completed_at and prev_start <= ensure_utc(t.completed_at) < start)
@@ -241,6 +263,10 @@ async def summary_facts(db: AsyncSession, user: User, *, period: str = "week", n
 
 
 def deterministic_summary(facts: dict, user_name: str) -> tuple[str, str]:
+    """Write the (title, text) summary with fixed rules, without a model.
+
+    Used by the dashboard on every load, and by ai_summary when AI is off or fails.
+    """
     s = facts["stats"]
     label = facts["label"]
     period = facts["period"]
@@ -280,6 +306,11 @@ def deterministic_summary(facts: dict, user_name: str) -> tuple[str, str]:
 
 
 async def ai_summary(db: AsyncSession, user: User, *, period: str = "week", now: datetime | None = None, use_ai: bool = True) -> dict:
+    """Summary text for a period, written by the AI model when possible.
+
+    Never fails because of the model: the rule-based text stays in place on any error. `provider` is "rules" in
+    that case.
+    """
     now = ensure_utc(now) or utcnow()
     assert now is not None
     facts = await summary_facts(db, user, period=period, now=now)
@@ -297,6 +328,7 @@ async def ai_summary(db: AsyncSession, user: User, *, period: str = "week", now:
                 title = (parsed.title or title).strip()[:120]
                 text = parsed.summary.strip()
                 provider, used_ai, model = res.provider, True, res.model
+        # No provider is set up or none could answer. This is expected, so keep the rule-based text without a log.
         except ProviderChainError:
             pass
         except Exception as exc:  # noqa: BLE001

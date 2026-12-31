@@ -1,6 +1,9 @@
+// Tests for lib/api.ts: query strings, request format, and how each kind of failure becomes an ApiError.
+
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, API_BASE, api, attachmentUrl, errorMessage, qs, request } from "@/lib/api";
 
+/** Replaces fetch with one that always gives this response. Returns the mock, to inspect the calls. */
 function mockFetch(status: number, body: unknown, headers: Record<string, string> = { "content-type": "application/json" }) {
   const text = body === undefined ? "" : typeof body === "string" ? body : JSON.stringify(body);
   const fn = vi.fn().mockImplementation(async () => new Response(status === 204 ? null : text, { status, headers }));
@@ -47,6 +50,7 @@ describe("request", () => {
     await api.upload("/tasks/t1/attachments", fd);
     [, init] = fetchUpload.mock.calls[0];
     expect(init.body).toBe(fd);
+    // The browser must set this header itself, with the multipart boundary.
     expect(init.headers["Content-Type"]).toBeUndefined();
   });
 

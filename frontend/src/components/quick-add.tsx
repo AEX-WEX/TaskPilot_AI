@@ -1,5 +1,11 @@
 "use client";
 
+/**
+ * "Add task" dialog, mounted once by the app shell and opened through stores/ui.
+ * Two modes: "capture" sends free text to the AI pipeline, which can create several tasks;
+ * "task" is a normal form that creates one task.
+ */
+
 import * as React from "react";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -15,6 +21,7 @@ import { useUI } from "@/stores/ui";
 
 type Mode = "capture" | "task";
 
+/** The user's time zone, sent along so words like "tomorrow" mean the right day. */
 function browserTimezone(): string | undefined {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
@@ -23,12 +30,15 @@ function browserTimezone(): string | undefined {
   }
 }
 
+/** The dialog with both modes. */
 export function QuickAdd() {
   const open = useUI((s) => s.quickAddOpen);
   const setOpen = useUI((s) => s.setQuickAddOpen);
+  // The button or shortcut that opened the dialog decides the first mode. The user can switch after that.
   const requestedMode = useUI((s) => s.quickAddMode);
   const [mode, setMode] = React.useState<Mode>("capture");
   const [text, setText] = React.useState("");
+  // Result of the last capture, shown under the text box. null means nothing to show.
   const [result, setResult] = React.useState<CaptureOut | null>(null);
 
   React.useEffect(() => {
@@ -49,10 +59,12 @@ export function QuickAdd() {
 
   const refresh = useRefreshTasks();
   const categories = useCategories();
+  // True if the text was pasted. Without an AI summary, the backend then keeps the whole text as the description.
   const pasted = React.useRef(false);
   const areaRef = React.useRef<HTMLTextAreaElement>(null);
   const titleRef = React.useRef<HTMLInputElement>(null);
 
+  // Focus the right field when the dialog opens or the mode changes. The short wait lets the dialog finish opening first.
   React.useEffect(() => {
     if (!open) {
       setResult(null);
@@ -65,6 +77,7 @@ export function QuickAdd() {
     return () => window.clearTimeout(t);
   }, [open, mode]);
 
+  /** Free text to tasks. The backend uses an AI model, or built-in rules if none is available. */
   const capture = useMutation<CaptureOut, Error, string>({
     mutationFn: (value) => api.post<CaptureOut>("/assistant/capture", { text: value, pasted: pasted.current, timezone: browserTimezone() }),
     onSuccess: (data, value) => {
@@ -82,6 +95,7 @@ export function QuickAdd() {
     onError: (err) => toast.error(errorMessage(err)),
   });
 
+  /** Creates one task from the form. Empty fields are left out so the backend can choose category and priority. */
   const create = useMutation<Task, Error, void>({
     mutationFn: () => {
       const payload: Record<string, unknown> = { title: title.trim() };
@@ -114,6 +128,7 @@ export function QuickAdd() {
   function submitCapture(e?: React.FormEvent) {
     e?.preventDefault();
     const value = text.trim();
+    // Same minimum as the submit button. Skip if a capture is already running.
     if (value.length < 2 || capture.isPending) return;
     capture.mutate(text);
   }
@@ -154,6 +169,7 @@ export function QuickAdd() {
         ]}
       />
 
+      {/* Capture mode: free text, then a summary of what was created */}
       {mode === "capture" ? (
         <div>
           <form onSubmit={submitCapture}>
@@ -192,6 +208,7 @@ export function QuickAdd() {
             </div>
           </form>
 
+          {/* What the last capture created */}
           {result ? (
             <div className="mt-5 rounded-xl border border-line bg-surface-2/60 p-3.5 animate-rise">
               {result.created.length > 0 ? (

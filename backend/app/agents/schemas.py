@@ -1,10 +1,17 @@
-"""Pydantic schemas used for structured LLM output and graph state."""
+"""Pydantic schemas used for structured LLM output and graph state.
+
+The provider layer sends these classes to the model as a JSON schema, so field names, descriptions and
+class docstrings are part of the prompt: changing one changes model behaviour. Notes for developers
+must therefore be "#" comments. A valid shape does not make the content safe; the code using it still
+checks ids, ranges and links.
+"""
 from __future__ import annotations
 
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
+# 0 = critical ... 3 = low, the same numbers as Task.priority.
 Priority = Literal[0, 1, 2, 3]
 RecurrenceFreq = Literal["daily", "weekdays", "weekly", "monthly", "yearly"]
 
@@ -13,6 +20,8 @@ RecurrenceFreq = Literal["daily", "weekdays", "weekly", "monthly", "yearly"]
 # Extraction
 # ---------------------------------------------------------------------------
 
+# One task as the model understood it. Dates stay as the user's own words (due_expression,
+# source_phrase); our parser turns them into real dates, so the model never calculates one.
 class ExtractedTaskDraft(BaseModel):
     title: str = Field(description="Concise imperative task title, at most 12 words, no trailing period.")
     description: str | None = Field(default=None, description="Extra detail worth keeping, or null.")
@@ -46,6 +55,7 @@ class TaskExtraction(BaseModel):
 # Classification
 # ---------------------------------------------------------------------------
 
+# The category chosen for one draft; index points into the list of tasks sent in the prompt.
 class ClassificationItem(BaseModel):
     index: int = Field(description="Zero-based index of the task being classified.")
     category_slug: str = Field(description="Slug of the best matching category from the provided list.")
@@ -75,6 +85,8 @@ class PriorityAssessment(BaseModel):
 # Planning
 # ---------------------------------------------------------------------------
 
+# One proposed change to the task list. Fields are shared by all action types, so most are optional.
+# pipeline.sanitize_plan checks each action against the user's real tasks before it is shown.
 class PlanAction(BaseModel):
     type: Literal["create_task", "update_task", "complete_task", "delete_task", "create_subtasks", "add_dependency"] = Field(
         description=(
@@ -89,6 +101,7 @@ class PlanAction(BaseModel):
     description: str | None = Field(default=None, description="Description for create_task or update_task.")
     link: str | None = Field(default=None, description="The web link to act on, such as the apply form, copied exactly from the user's text. Null if there is none.")
     priority: int | None = Field(default=None, description="0-3 priority for create_task or update_task.")
+    # Unlike extraction, planning lets the model choose dates, because the user approves them first.
     due_at: str | None = Field(default=None, description="ISO-8601 due datetime with timezone (e.g. 2026-12-28T17:00:00+00:00).")
     estimate_minutes: int | None = Field(default=None, description="Effort estimate in minutes.")
     category_slug: str | None = Field(default=None, description="Category slug from the user's categories.")
@@ -101,6 +114,7 @@ class PlanAction(BaseModel):
     reason: str | None = Field(default=None, description="Why this action helps, one short sentence.")
 
 
+# Answer of the planning step ("Plan my day"). Also the common input format of sanitize_plan.
 class PlanProposal(BaseModel):
     title: str = Field(description="Short title of the plan, e.g. 'Plan for today'.")
     summary: str = Field(description="2-4 sentence summary of the approach. Plain text or simple markdown.")
@@ -108,12 +122,15 @@ class PlanProposal(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+# Answer of pipeline.summarize_post.
 class PostSummary(BaseModel):
     """What a task needs to keep from a long pasted text."""
     description: str = Field(description="Short summary in your own words.")
     link: str | None = Field(default=None, description="The web link to act on, such as the apply form, copied exactly from the user's text. Null if there is none.")
 
 
+# Answer of the propose_changes node, for chat messages that change the task list. The model sees short
+# ids like T12 in place of UUIDs, and the node converts them back.
 class ChangeRequest(BaseModel):
     """What the assistant wants to do about a chat message. Nothing here runs without approval."""
     reply: str = Field(description="One or two short sentences to the user.")
@@ -125,6 +142,7 @@ class ChangeRequest(BaseModel):
 # Email drafting
 # ---------------------------------------------------------------------------
 
+# Email written by the model. It is only saved as a draft; sending needs a separate approval.
 class EmailDraftContent(BaseModel):
     to_email: str | None = Field(default=None, description="Recipient email if known, otherwise null.")
     subject: str = Field(description="Email subject line.")
@@ -135,6 +153,8 @@ class EmailDraftContent(BaseModel):
 # Job description parsing
 # ---------------------------------------------------------------------------
 
+# Job details read from a pasted description. pipeline.extract_jd_deterministic returns the same type,
+# so app/services/jobs.py can fill the model's gaps from it.
 class JDExtraction(BaseModel):
     company: str | None = None
     role: str | None = None
@@ -152,6 +172,7 @@ class JDExtraction(BaseModel):
 # Summaries
 # ---------------------------------------------------------------------------
 
+# Text of the progress summary written by app/services/analytics.py.
 class SummaryContent(BaseModel):
     title: str
     summary: str

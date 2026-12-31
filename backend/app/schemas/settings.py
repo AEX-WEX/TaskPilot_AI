@@ -1,3 +1,4 @@
+"""Request and response shapes for preferences, notifications, and data export and import."""
 from __future__ import annotations
 
 import uuid
@@ -6,6 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+# 24-hour HH:MM.
 _TIME_RE = r"^([01]\d|2[0-3]):[0-5]\d$"
 
 
@@ -26,6 +28,7 @@ class PreferencesOut(BaseModel):
     workdays: list[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4])
 
 
+# Only the fields that were sent are changed.
 class PreferencesUpdate(BaseModel):
     focus_categories: list[str] | None = None
     weights: dict[str, float] | None = None
@@ -54,6 +57,7 @@ class PreferencesUpdate(BaseModel):
     @field_validator("workdays")
     @classmethod
     def check_workdays(cls, v: list[int] | None) -> list[int] | None:
+        """Remove duplicates and values that are not a weekday (0 = Monday to 6)."""
         if v is None:
             return v
         return sorted({int(d) for d in v if 0 <= int(d) <= 6})
@@ -78,6 +82,7 @@ class NotificationListOut(BaseModel):
     unread_count: int
 
 
+# data is the content of an export file. Any JSON object is accepted here; the import service checks it.
 class ImportIn(BaseModel):
     data: dict[str, Any]
     mode: str = "merge"  # merge | replace
@@ -89,6 +94,7 @@ class ImportOut(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+# Shape of a written summary, for reference. The analytics route returns a plain dict.
 class SummaryOut(BaseModel):
     period: str
     title: str

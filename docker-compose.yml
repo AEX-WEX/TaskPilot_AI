@@ -1,6 +1,13 @@
+# Runs TaskPilot in Docker.
+#
+# "docker compose up -d db redis" starts only the database and Valkey, for local development
+# (scripts/start.ps1 does this). "docker compose up -d --build" runs everything, and needs backend/.env.
+#
+# The passwords here are for local use only.
 name: taskpilot
 
 services:
+  # PostgreSQL with the pgvector extension.
   db:
     image: pgvector/pgvector:pg16
     container_name: taskpilot-db
@@ -10,8 +17,10 @@ services:
       POSTGRES_PASSWORD: taskpilot
       POSTGRES_DB: taskpilot
     ports:
+      # 5433 on the host, so it does not clash with a PostgreSQL that is already installed.
       - "5433:5432"
     volumes:
+      # Named volume: the data stays when the container is removed.
       - taskpilot_pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U taskpilot -d taskpilot"]
@@ -19,12 +28,15 @@ services:
       timeout: 5s
       retries: 12
 
+  # Valkey, a free Redis replacement. It is the queue for the Celery worker.
   redis:
     image: valkey/valkey:8
     container_name: taskpilot-redis
     restart: unless-stopped
+    # appendonly writes every change to disk, so queued jobs survive a restart.
     command: ["valkey-server", "--appendonly", "yes"]
     ports:
+      # 6380 on the host, for the same reason as the database port.
       - "6380:6379"
     volumes:
       - taskpilot_redisdata:/data
@@ -34,6 +46,7 @@ services:
       timeout: 3s
       retries: 12
 
+  # The API. On start it first updates the database schema.
   backend:
     build:
       context: ./backend
@@ -41,20 +54,25 @@ services:
     restart: unless-stopped
     env_file:
       - ./backend/.env
+    # These replace the values from backend/.env: inside Docker the services are reached by name, not
+    # localhost.
     environment:
       DATABASE_URL: postgresql+asyncpg://taskpilot:taskpilot@db:5432/taskpilot
       CHECKPOINT_DATABASE_URL: postgresql://taskpilot:taskpilot@db:5432/taskpilot
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
+      # Ollama runs on the host machine, not in a container.
       OLLAMA_BASE_URL: http://host.docker.internal:11434
       UPLOAD_DIR: /data/uploads
+    # Makes the host machine reachable under this name on Linux too.
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
       - "8000:8000"
     volumes:
       - taskpilot_uploads:/data/uploads
+    # Wait until the database and Valkey really answer, not only until they have started.
     depends_on:
       db:
         condition: service_healthy
@@ -63,6 +81,7 @@ services:
     command: >
       sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
 
+  # Celery worker for optional background jobs. Same image and settings as the backend.
   worker:
     build:
       context: ./backend
@@ -80,6 +99,7 @@ services:
       UPLOAD_DIR: /data/uploads
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    # Same upload folder as the API.
     volumes:
       - taskpilot_uploads:/data/uploads
     depends_on:
@@ -89,6 +109,7 @@ services:
         condition: service_healthy
     command: ["celery", "-A", "app.workers.celery_app:celery_app", "worker", "--loglevel=INFO", "--concurrency=2"]
 
+  # Delivers reminders and summaries. Without it no reminders appear.
   scheduler:
     build:
       context: ./backend
@@ -113,9 +134,11 @@ services:
         condition: service_healthy
     command: ["python", "-m", "app.workers.scheduler"]
 
+  # The web app. The browser only talks to this service, which forwards API calls to the backend.
   frontend:
     build:
       context: ./frontend
+      # Used while building, because Next.js saves the proxy address in the build.
       args:
         BACKEND_URL: http://backend:8000
     container_name: taskpilot-frontend

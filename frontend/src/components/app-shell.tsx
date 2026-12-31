@@ -1,5 +1,12 @@
 "use client";
 
+/**
+ * Frame around every signed-in page (used by app/(app)/layout.tsx): side menu, top bar, docked chat and footer.
+ * It also mounts the overlays that can open from any page: quick add, command palette, shortcuts and the task sheet.
+ * It guards the session: when /auth/me answers 401 it clears cached data and sends the user to /login.
+ * Shared open/closed state lives in the zustand stores (stores/ui, stores/chat).
+ */
+
 import * as React from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -50,6 +57,7 @@ import { ShortcutsDialog } from "@/components/shortcuts-dialog";
 import { NotificationsBell } from "@/components/notifications-bell";
 import { TaskSheet } from "@/components/task-sheet";
 
+/** The paper-plane logo. */
 function BrandMark({ className }: { className?: string }) {
   return (
     <span className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-ink text-paper", className)}>
@@ -64,10 +72,12 @@ interface NavItem {
   href: string;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
+  // Count shown next to the label. When the menu is folded it becomes a small dot.
   badge?: number;
   tone?: "orange";
 }
 
+/** One menu entry. Folded, it shows only the icon, with the label and count in a tooltip. */
 function NavLink({ item, active, folded, onNavigate }: { item: NavItem; active: boolean; folded: boolean; onNavigate?: () => void }) {
   const Icon = item.icon;
   const link = (
@@ -123,12 +133,14 @@ function NavGroup({ id, label, folded, action, children }: { id: string; label: 
 }
 
 /** Opens or closes the chat panel. On the full chat page it just moves to the message box. */
+// Reads the store directly instead of using hooks, because the global key handler calls it too.
 function toggleChat() {
   const { open, setOpen } = useChatStore.getState();
   if (window.location.pathname === "/assistant") useChatStore.setState((s) => ({ focusTick: s.focusTick + 1 }));
   else setOpen(!open);
 }
 
+/** Chat entry at the top of the menu. Shows a spinner while a reply is being written, even if the panel is closed. */
 function ChatNavButton({ folded, onNavigate }: { folded: boolean; onNavigate?: () => void }) {
   const onPage = usePathname() === "/assistant";
   const open = useChatStore((s) => s.open);
@@ -172,8 +184,10 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const setNavFolded = useUI((s) => s.setNavFolded);
   const inDrawer = !!onNavigate;
   const folded = navFolded && !inDrawer;
+  // The dashboard query already returns the task counts, so the menu needs no extra request.
   const counts = dashboard.data?.counts;
 
+  // Sub-pages also mark their parent as active, e.g. /categories/work for /categories.
   const isActive = (href: string) => (href === "/dashboard" ? pathname === href : pathname === href || pathname.startsWith(`${href}/`));
 
   const tasks: NavItem[] = [
@@ -199,10 +213,12 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
   // Only the categories in use, so the menu stays short. The rest are under "All".
   const cats = (categories.data ?? []).filter((c) => c.active_count || pathname === `/categories/${c.slug}`).slice(0, MAX_MENU_CATEGORIES);
+  // Model ids can look like "vendor/model"; only the last part is shown.
   const model = (ai.data?.active_model ?? ai.data?.local_model ?? "").split("/").pop();
   const settingsActive = isActive("/settings");
   const FoldIcon = folded ? PanelLeftOpen : PanelLeftClose;
 
+  // Built once here, because the folded menu wraps it in a tooltip.
   const settings = (
     <Link
       href="/settings"
@@ -229,6 +245,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <div className="flex h-full flex-col">
+      {/* Logo and fold button */}
       <div className={cn("flex items-center gap-2.5 py-3", folded ? "flex-col px-2" : "px-3")}>
         <Link href="/dashboard" onClick={onNavigate} aria-label="TaskPilot AI, go to Today's Runway" className="flex min-w-0 items-center gap-2.5">
           <BrandMark />
@@ -248,6 +265,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         )}
       </div>
 
+      {/* Chat button and link groups */}
       <nav className={cn("flex-1 overflow-y-auto pb-3", folded ? "px-2" : "px-3")} aria-label="Main navigation">
         <ChatNavButton folded={folded} onNavigate={onNavigate} />
         <NavGroup id="tasks" label="Tasks" folded={folded}>{links(tasks)}</NavGroup>
@@ -262,6 +280,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
             </Link>
           }
         >
+          {/* Folded: one icon for all categories. Open: a coloured link for each category in use. */}
           {folded
             ? links([{ href: "/categories", label: "Categories", icon: FolderKanban }])
             : cats.map((c) => {
@@ -287,6 +306,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         </NavGroup>
       </nav>
 
+      {/* Settings stays at the bottom, below the scrolling links */}
       <div className={cn("border-t border-line py-2", folded ? "px-2" : "px-3")}>
         {folded ? <Tip label="Settings" side="right">{settings}</Tip> : settings}
       </div>
@@ -294,6 +314,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
+/** Shown while the first /auth/me request is running. */
 function FullScreenLoader() {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-paper">
@@ -305,11 +326,13 @@ function FullScreenLoader() {
   );
 }
 
+/** Registers the app-wide keyboard shortcuts. The list shown to the user is SHORTCUTS in lib/constants; keep both in step. */
 function useGlobalShortcuts() {
   const router = useRouter();
   const ui = useUI;
 
   React.useEffect(() => {
+    // Time of the last "g" press, or 0. "g" and then a letter jumps to a page.
     let pendingG = 0;
     const goMap: Record<string, string> = {
       d: "/dashboard",
@@ -326,6 +349,7 @@ function useGlobalShortcuts() {
       f: "/finished",
     };
 
+    // Single-letter shortcuts must not fire while the user types in a field.
     function isTyping(target: EventTarget | null): boolean {
       const el = target as HTMLElement | null;
       if (!el) return false;
@@ -334,6 +358,7 @@ function useGlobalShortcuts() {
     }
 
     function onKeyDown(e: KeyboardEvent) {
+      // Read the store at key time, so the listener is added once and never sees old state.
       const state = useUI.getState();
       const meta = e.metaKey || e.ctrlKey;
 
@@ -351,6 +376,7 @@ function useGlobalShortcuts() {
         return;
       }
 
+      // The two Ctrl/Cmd shortcuts above also work inside text fields. Everything below does not.
       if (isTyping(e.target)) return;
 
       const key = e.key.toLowerCase();
@@ -360,6 +386,7 @@ function useGlobalShortcuts() {
       }
       if (meta || e.altKey) return;
 
+      // The second key of a "g" sequence must come within 900 ms. This runs before the single keys, so "g n" opens Analytics, not New task.
       const now = Date.now();
       if (pendingG && now - pendingG < 900) {
         pendingG = 0;
@@ -394,6 +421,7 @@ function useGlobalShortcuts() {
         state.setShortcutsOpen(true);
         return;
       }
+      // "/" goes to the search box of the current page. Pages without one open the command palette.
       if (key === "/") {
         const pageSearch = document.querySelector<HTMLInputElement>("[data-page-search]");
         if (pageSearch) {
@@ -421,6 +449,7 @@ function useGlobalShortcuts() {
   }, [router]);
 }
 
+/** Page frame plus session guard. Nothing of the page is rendered until the user is known. */
 export function AppShell({ children }: { children: React.ReactNode }) {
   const me = useMe();
   const router = useRouter();
@@ -430,11 +459,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const setSidebarOpen = useUI((s) => s.setSidebarOpen);
   const setQuickAddOpen = useUI((s) => s.setQuickAddOpen);
   const { resolvedTheme, setTheme } = useTheme();
+  // The full chat page hides the docked panel, so no space is kept for it there.
   const chatOpen = useChatStore((s) => s.open) && pathname !== "/assistant";
+  // The theme is only known in the browser. Until mounted, use the light icon so server and client HTML match.
   const [mounted, setMounted] = React.useState(false);
   const navFolded = useUI((s) => s.navFolded);
   React.useEffect(() => {
     setMounted(true);
+    // The saved menu state is in localStorage, so it is loaded after the first render.
     useUI.getState().loadNav();
   }, []);
   useGlobalShortcuts();
@@ -447,6 +479,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       // observing it, so removing it would recreate and refetch it in an endless 401 loop.
       qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "me" });
       useChatStore.getState().reset();
+      // Remember the page, so login can bring the user back to it.
       const next = pathname && pathname !== "/login" ? `?next=${encodeURIComponent(pathname)}` : "";
       router.replace(`/login${next}`);
     }
@@ -469,6 +502,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     });
   }, [qc]);
 
+  /** Signs out. Local data is cleared even if the request fails, so the next user never sees it. */
   async function logout() {
     await api.post("/auth/logout").catch(() => undefined);
     qc.clear();
@@ -479,6 +513,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   if (me.isLoading) return <FullScreenLoader />;
 
+  // 401 means "not signed in" and is redirected above. Any other error means the server can't be reached or failed.
   if (me.isError) {
     if (unauthorised) {
       return (
@@ -531,6 +566,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       ) : null}
 
+      {/* Page column: top bar, page and footer */}
       <div className="flex min-h-screen min-w-0 flex-col">
         {/* Top bar */}
         <header className="sticky top-0 z-30 border-b border-line bg-paper/85 backdrop-blur-md">
@@ -554,6 +590,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <span className="mono ml-auto hidden shrink-0 rounded border border-line bg-surface-2 px-1.5 text-[10px] sm:inline">Ctrl K</span>
             </button>
 
+            {/* Top bar buttons */}
             <div className="ml-auto flex items-center gap-1.5 sm:gap-2">
               <Button variant="signal" size="sm" className="hidden sm:inline-flex" onClick={() => setQuickAddOpen(true, "capture")}>
                 <Wand2 className="h-3.5 w-3.5" /> Quick capture
@@ -592,6 +629,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
               <NotificationsBell />
 
+              {/* Account menu */}
               <Menu
                 align="end"
                 trigger={
@@ -625,6 +663,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </footer>
       </div>
 
+      {/* Docked chat, next to the page */}
       <ChatPanel />
 
       {/* Global overlays */}

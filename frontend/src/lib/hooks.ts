@@ -1,5 +1,13 @@
 "use client";
 
+/**
+ * TanStack Query hooks: one per API resource, so every component shares the same cache entry.
+ *
+ * The first part of a query key names the resource, and `useRefreshTasks` relies on those names.
+ * Defaults for staleTime and retries are in components/providers.tsx. Hooks that take an `id` do nothing
+ * until it is set.
+ */
+
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, errorMessage, qs } from "./api";
 import type {
@@ -29,15 +37,18 @@ import { toast } from "sonner";
 // Queries
 // ---------------------------------------------------------------------------
 
+/** The signed-in user. AppShell uses its 401 error to send the visitor to the login page. */
 export function useMe() {
   return useQuery<User>({
     queryKey: ["me"],
     queryFn: () => api.get<User>("/auth/me"),
+    // Fail at once, so a signed-out visitor is redirected (or an unreachable server reported) without delay.
     retry: false,
     staleTime: 60_000,
   });
 }
 
+/** Dashboard data. Also feeds the counters in the menu, so it refreshes itself every two minutes. */
 export function useDashboard() {
   return useQuery<Dashboard>({
     queryKey: ["dashboard"],
@@ -58,6 +69,7 @@ export interface TaskQueryParams {
   limit?: number;
 }
 
+/** A list of tasks. Empty filters become undefined, so "" and "not set" share one cache entry. */
 export function useTasks(params: TaskQueryParams, enabled = true) {
   const clean: Record<string, string | number | undefined> = {
     view: params.view ?? "all",
@@ -67,12 +79,14 @@ export function useTasks(params: TaskQueryParams, enabled = true) {
     tag: params.tag || undefined,
     sort: params.sort || undefined,
     status: params.status || undefined,
+    // 500 is the most the API allows.
     limit: params.limit ?? 500,
   };
   return useQuery<TaskListOut>({
     queryKey: ["tasks", clean],
     queryFn: () => api.get<TaskListOut>(`/tasks${qs(clean)}`),
     enabled,
+    // Keep showing the old list while a new search or filter loads, so the page does not flicker.
     placeholderData: (prev) => prev,
   });
 }
@@ -101,6 +115,7 @@ export function useTags() {
   });
 }
 
+/** Latest notifications, checked every minute. The server creates them in the background. */
 export function useNotifications() {
   return useQuery<NotificationListOut>({
     queryKey: ["notifications"],
@@ -110,6 +125,7 @@ export function useNotifications() {
   });
 }
 
+/** Past chats, without their messages. */
 export function useConversations() {
   return useQuery<ConversationOut[]>({
     queryKey: ["conversations"],
@@ -117,6 +133,7 @@ export function useConversations() {
   });
 }
 
+/** One chat with its messages. lib/chat.ts also writes new replies straight into this cache entry. */
 export function useConversation(id: string | null) {
   return useQuery<ConversationDetailOut>({
     queryKey: ["conversation", id],
@@ -132,6 +149,7 @@ export function useAISettings() {
   });
 }
 
+/** AI providers and their health. `refresh` makes the server check them again instead of using saved results. */
 export function useProviders(refresh = false) {
   return useQuery<ProviderConfig[]>({
     queryKey: ["ai", "providers", refresh],
@@ -162,6 +180,7 @@ export function useAnalytics(days: number) {
   });
 }
 
+/** Summary text for a period. With `ai` a model writes it, which is slower; otherwise it is built from rules. */
 export function useSummary(period: string, ai: boolean) {
   return useQuery<SummaryOut>({
     queryKey: ["summary", period, ai],
@@ -204,7 +223,10 @@ export function useGmailStatus() {
 // Cache invalidation + tiny mutation helpers
 // ---------------------------------------------------------------------------
 
-/** Invalidate every query that can display task data. */
+/**
+ * Returns a function that invalidates every query that can display task data. Jobs are included because they
+ * show linked tasks. If you add a query with task data, add its key here.
+ */
 export function useRefreshTasks() {
   const qc = useQueryClient();
   return () => {
@@ -214,6 +236,10 @@ export function useRefreshTasks() {
   };
 }
 
+/**
+ * Mutation for a single task action: runs `fn`, refreshes task data and shows a toast.
+ * `success` can be a function that returns null, for callers that show their own toast (e.g. with Undo).
+ */
 export function useTaskAction<TArgs = unknown, TResult = Task>(
   fn: (args: TArgs) => Promise<TResult>,
   options: { success?: string | ((result: TResult, args: TArgs) => string | null); error?: string } = {},
@@ -231,15 +257,18 @@ export function useTaskAction<TArgs = unknown, TResult = Task>(
       toast.error(options.error ? `${options.error}: ${errorMessage(err)}` : errorMessage(err));
     },
     onSettled: () => {
+      // Task actions can also change reminders. Reloaded after a failure too.
       qc.invalidateQueries({ queryKey: ["notifications"] });
     },
   });
 }
 
+/** Asks the server to check all AI providers now. A plain call, because Settings runs it from a button. */
 export async function refreshProviderHealth() {
   return api.get<ProviderConfig[]>("/ai/providers?refresh=true");
 }
 
+/** Makes a test call to one AI provider and reports whether it works. */
 export async function testProvider(provider: string, body: Record<string, unknown> = {}) {
   return api.post<ProviderTestOut>(`/ai/providers/${provider}/test`, body);
 }

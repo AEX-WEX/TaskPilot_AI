@@ -1,4 +1,9 @@
-"""Job application tracker service: CRUD, stages, JD parsing, resume, follow-ups."""
+"""Job application tracker service: CRUD, stages, JD parsing, resume, follow-ups.
+
+Used by the /jobs and /emails routes. Changes are written to the application's event history, and the
+interview and follow-up reminders are updated to match. "JD" means job description. Email drafts are written
+in services/email.py; here they are only listed, loaded and discarded.
+"""
 from __future__ import annotations
 
 import uuid
@@ -32,6 +37,7 @@ def stage_label(stage: str | None) -> str:
 
 
 async def get_job_or_404(db: AsyncSession, user: User, job_id: uuid.UUID) -> JobApplication:
+    """Load an application only if it belongs to the user."""
     job = (
         await db.execute(select(JobApplication).where(JobApplication.id == job_id, JobApplication.user_id == user.id))
     ).unique().scalar_one_or_none()
@@ -44,6 +50,7 @@ def _add_event(
     db: AsyncSession, job: JobApplication, event_type: str, *,
     note: str | None = None, from_stage: str | None = None, to_stage: str | None = None, meta: dict | None = None,
 ) -> None:
+    """Add a line to the application's history. The caller commits."""
     db.add(
         JobApplicationEvent(
             application_id=job.id, user_id=job.user_id, type=event_type,
@@ -53,6 +60,10 @@ def _add_event(
 
 
 async def serialize_jobs(db: AsyncSession, user: User, jobs: list[JobApplication], *, now: datetime | None = None) -> list[dict]:
+    """Turn applications into API dicts.
+
+    Task counts and resumes are loaded with one query each for the whole list, not one per application.
+    """
     now = ensure_utc(now) or utcnow()
     assert now is not None
     if not jobs:
@@ -75,6 +86,7 @@ async def serialize_jobs(db: AsyncSession, user: User, jobs: list[JobApplication
             .order_by(Attachment.created_at.desc())
         )
     ).scalars().all():
+        # Rows come newest first, so the first one kept is the latest resume.
         resumes.setdefault(att.job_application_id, att)
     out: list[dict] = []
     for j in jobs:
@@ -105,6 +117,10 @@ async def list_jobs(
     db: AsyncSession, user: User, *, stage: str | None = None, active_only: bool = False,
     search: str | None = None, limit: int = 200,
 ) -> dict:
+    """Filtered applications for the board.
+
+    `stage_counts` ignores the filters, so column totals stay correct.
+    """
     stmt = select(JobApplication).where(JobApplication.user_id == user.id)
     if stage:
         if stage not in JOB_STAGES:
@@ -129,6 +145,10 @@ async def list_jobs(
 
 
 async def create_job(db: AsyncSession, user: User, data: JobApplicationCreate, *, extract_resume: bool = True) -> JobApplication:
+    """Create an application with its history, reminders and document copies, in one commit.
+
+    A stage past "to_apply" means it was already sent, so `applied_at` is filled in.
+    """
     now = utcnow()
     job = JobApplication(
         user_id=user.id,
@@ -155,6 +175,8 @@ async def create_job(db: AsyncSession, user: User, data: JobApplicationCreate, *
     _add_event(db, job, "created", to_stage=job.stage, note="Application added" + (f" from {job.source}" if job.source != "manual" else ""))
     if job.applied_at:
         _add_event(db, job, "applied", to_stage=job.stage, note="Application submitted", meta={"applied_at": str(job.applied_at)})
+    # Files are not part of the database transaction. If anything fails here, `cleanup` deletes the copied
+    # files. After the commit, pop_all() drops those deletes so the files stay.
     with ExitStack() as cleanup:
         await job_documents.copy_selection(db, user, job, data.document_selection, cleanup)
         await reminders.sync_job_reminders(db, job, now=now)
@@ -165,11 +187,16 @@ async def create_job(db: AsyncSession, user: User, data: JobApplicationCreate, *
 
 
 async def next_position(db: AsyncSession, user_id: uuid.UUID) -> int:
+    """Position after the user's last application."""
     current = (await db.execute(select(func.max(JobApplication.position)).where(JobApplication.user_id == user_id))).scalar_one_or_none()
     return int(current) + 1 if current is not None else 0
 
 
 async def update_job(db: AsyncSession, user: User, job: JobApplication, data: JobApplicationUpdate) -> JobApplication:
+    """Save only the fields the client sent and add history entries. Commits.
+
+    Reminders are rebuilt when the stage changed, or when a follow-up or interview date was sent.
+    """
     fields = data.model_fields_set
     now = utcnow()
     stage_changed = False
@@ -203,6 +230,10 @@ async def update_job(db: AsyncSession, user: User, job: JobApplication, data: Jo
 
 
 async def change_stage(db: AsyncSession, user: User, job: JobApplication, stage: str, note: str | None = None) -> JobApplication:
+    """Move an application to another stage, add it to the history and refresh reminders.
+
+    Commits. Moving to "applied" also sets a follow-up date 7 days ahead if there is none.
+    """
     if stage not in JOB_STAGES:
         raise BadRequestError(f"Unknown stage '{stage}'.")
     now = utcnow()
@@ -234,10 +265,15 @@ async def add_note_event(db: AsyncSession, user: User, job: JobApplication, note
 
 
 async def delete_job(db: AsyncSession, user: User, job: JobApplication) -> None:
+    """Move the application to the trash, where it can be restored. Commits."""
     await trash.trash_jobs(db, [job])
 
 
 async def bulk_action(db: AsyncSession, user: User, ids: list[uuid.UUID], action: str, stage: str | None = None) -> int:
+    """Delete or move many applications.
+
+    Ids of other users are ignored. Stage changes are committed one by one. Returns how many were changed.
+    """
     jobs = list(
         (await db.execute(select(JobApplication).where(JobApplication.user_id == user.id, JobApplication.id.in_(ids)))).unique().scalars().all()
     )
@@ -251,6 +287,7 @@ async def bulk_action(db: AsyncSession, user: User, ids: list[uuid.UUID], action
 
 
 async def attach_resume(db: AsyncSession, user: User, job: JobApplication, file) -> Attachment:
+    """Store an uploaded resume with its text, which is later used for application emails. Commits."""
     att = await attachment_service.save_upload(
         db, user, file, kind="resume", job_application_id=job.id, extract_text=True,
     )
@@ -264,6 +301,11 @@ async def attach_resume(db: AsyncSession, user: User, job: JobApplication, file)
 # ---------------------------------------------------------------------------
 
 async def extract_job_description(db: AsyncSession, user: User, text: str, *, use_ai: bool = True) -> dict:
+    """Read company, role, contact and more from a pasted job description.
+
+    Saves no application; it only fills the form. Uses the AI model first. The rules always run too, and are the
+    full result when no model answers.
+    """
     provider, used_ai, model = "rules", False, None
     parsed: JDExtraction | None = None
     errors: list = []
@@ -312,6 +354,7 @@ async def suggest_follow_up_from_jd(text: str, now: datetime | None = None) -> d
 
 
 async def list_email_drafts(db: AsyncSession, user: User, *, job_id: uuid.UUID | None = None, limit: int = 100) -> list[EmailDraft]:
+    """The user's email drafts, newest first, including sent and discarded ones."""
     stmt = select(EmailDraft).where(EmailDraft.user_id == user.id)
     if job_id is not None:
         stmt = stmt.where(EmailDraft.job_application_id == job_id)
@@ -328,6 +371,7 @@ async def get_email_draft_or_404(db: AsyncSession, user: User, draft_id: uuid.UU
 
 
 async def discard_email_draft(db: AsyncSession, user: User, draft: EmailDraft) -> None:
+    """Mark a draft as discarded and keep the row. Commits. A sent email cannot be discarded."""
     if draft.status == "sent":
         raise BadRequestError("Sent emails cannot be discarded.", code="draft_already_sent")
     draft.status = "discarded"
@@ -339,6 +383,10 @@ async def discard_email_draft(db: AsyncSession, user: User, draft: EmailDraft) -
 
 
 async def reorder_jobs(db: AsyncSession, user: User, ids: list[uuid.UUID]) -> int:
+    """Save a new order for the given applications.
+
+    They swap the positions they already have, so other applications keep their place. Commits.
+    """
     jobs = list((await db.execute(select(JobApplication).where(JobApplication.user_id == user.id, JobApplication.id.in_(ids)))).unique().scalars().all())
     by_id = {j.id: j for j in jobs}
     ordered = [by_id[i] for i in ids if i in by_id]

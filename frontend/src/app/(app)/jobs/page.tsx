@@ -1,3 +1,12 @@
+/**
+ * Job Applications page (/jobs): a board with one column per stage, plus everything needed for one application.
+ *
+ * - AddJobDialog: new application, optionally filled in from a pasted job description.
+ * - JobSheet: side sheet for one application (details, stage, documents, email drafts, timeline).
+ * - DraftCard: edit one email draft and send it through Gmail.
+ *
+ * Key rule: an email is only sent after the user confirms it in a separate dialog. The API checks this too.
+ */
 "use client";
 
 import * as React from "react";
@@ -53,11 +62,13 @@ import { JobDocuments } from "@/components/job-documents";
 import { ConfirmDialog, Modal, Sheet } from "@/components/ui/overlays";
 import { BULK_SELECT_CLASS, BulkBar, BulkButton, SelectAllBar, SelectBox } from "@/components/selection";
 
+/** Coloured label for a stage. An unknown stage still gets a readable name. */
 function StageBadge({ stage }: { stage: string }) {
   const tone = (JOB_STAGE_TONE[stage] ?? "slate") as JobStageMeta["tone"];
   return <Badge tone={tone}>{JOB_STAGE_LABEL[stage] ?? humanizeAction(stage)}</Badge>;
 }
 
+/** Trims a form value. Empty becomes null, which the API stores as "not set". */
 function clean(v: string): string | null {
   const t = v.trim();
   return t ? t : null;
@@ -67,6 +78,7 @@ function clean(v: string): string | null {
 // Add job dialog with optional JD parse
 // ---------------------------------------------------------------------------
 
+// All values are strings, because they are bound to inputs. submit() turns them into what the API expects.
 const EMPTY_JOB = {
   company: "", role: "", stage: "to_apply", location: "", recruiter_name: "", recruiter_email: "",
   application_link: "", job_description: "", notes: "", follow_up_at: "", interview_at: "", applied_at: "",
@@ -74,6 +86,7 @@ const EMPTY_JOB = {
 
 type JobForm = typeof EMPTY_JOB;
 
+/** Dialog for a new application. Calls onCreated with the saved job; the page then closes the dialog and opens the job. */
 function AddJobDialog({
   open,
   onOpenChange,
@@ -83,16 +96,20 @@ function AddJobDialog({
   onOpenChange: (v: boolean) => void;
   onCreated: (job: JobApplication) => void;
 }) {
+  // The user's document library is only loaded while the dialog is open.
   const library = useDocumentLibrary(open);
+  // Default resume and cover letter, plus what the user changed here. null means "none on purpose".
   const [overrides, setOverrides] = React.useState<DocumentSelection>({});
   const selection = { ...library.data?.defaults, ...overrides };
   const [form, setForm] = React.useState<JobForm>(EMPTY_JOB);
   const [jdText, setJdText] = React.useState("");
   const [parsing, setParsing] = React.useState(false);
+  // Set after a successful parse. It is shown to the user, and submit() also uses it to record where the job came from.
   const [parseNote, setParseNote] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [showJd, setShowJd] = React.useState(false);
 
+  // The dialog stays mounted, so clear the last entry every time it opens.
   React.useEffect(() => {
     if (open) {
       setForm(EMPTY_JOB);
@@ -107,6 +124,10 @@ function AddJobDialog({
 
   const set = <K extends keyof JobForm>(key: K, value: JobForm[K]) => setForm((f) => ({ ...f, [key]: value }));
 
+  /**
+   * Sends the pasted text to the API, which reads it with AI or, if that fails, with built-in rules.
+   * Only fills the form; nothing is saved.
+   */
   async function parseJd() {
     if (jdText.trim().length < 20 || parsing) return;
     setParsing(true);
@@ -115,12 +136,14 @@ function AddJobDialog({
       const parsed = await api.post<JDExtract>("/jobs/parse-jd", { text: jdText.trim() });
       setForm((f) => ({
         ...f,
+        // Facts found in the text replace what is in the form...
         company: parsed.company || f.company,
         role: parsed.role || f.role,
         location: parsed.location || f.location,
         recruiter_name: parsed.recruiter_name || f.recruiter_name,
         recruiter_email: parsed.recruiter_email || f.recruiter_email,
         application_link: parsed.application_link || f.application_link,
+        // ...but a description, notes or date the user already entered is kept.
         job_description: f.job_description || jdText,
         notes: f.notes || [parsed.summary, parsed.skills?.length ? `Skills: ${parsed.skills.join(", ")}` : "", parsed.notes].filter(Boolean).join("\n\n"),
         follow_up_at: f.follow_up_at || (parsed.suggested_follow_up_days ? format(addDays(new Date(), parsed.suggested_follow_up_days), "yyyy-MM-dd'T'HH:mm") : ""),
@@ -137,6 +160,7 @@ function AddJobDialog({
     }
   }
 
+  /** Saves the application. The API copies the chosen library documents to it and sets its reminders. */
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!form.company.trim() || !form.role.trim() || saving) return;
@@ -146,6 +170,7 @@ function AddJobDialog({
     }
     setSaving(true);
     try {
+      // original_text keeps the pasted text as it was, even if the description is edited later.
       const payload: Record<string, unknown> = {
         document_selection: selection,
         company: form.company.trim(),
@@ -160,12 +185,14 @@ function AddJobDialog({
         notes: clean(form.notes),
         source: parseNote ? "jd_parse" : "manual",
       };
+      // The date inputs hold local time without a zone. Convert to UTC, and leave out dates that are empty or invalid.
       const follow = fromDateTimeLocal(form.follow_up_at);
       const interview = fromDateTimeLocal(form.interview_at);
       const applied = fromDateTimeLocal(form.applied_at);
       if (follow) payload.follow_up_at = follow;
       if (interview) payload.interview_at = interview;
       if (applied) payload.applied_at = applied;
+      // Past "To Apply" without a date: assume it was sent now.
       if (!applied && form.stage !== "to_apply") payload.applied_at = new Date().toISOString();
       const job = await api.post<JobApplication>("/jobs", payload);
       toast.success(`${job.company} added to your pipeline.`);
@@ -187,6 +214,7 @@ function AddJobDialog({
       className="!w-[760px]"
     >
       <form onSubmit={submit} className="space-y-4">
+        {/* Optional: paste a job description and let it fill in the form */}
         <div className="rounded-xl border border-line bg-surface-2/45 p-3">
           <div className="mb-2 flex items-center justify-between gap-2">
             <div>
@@ -212,6 +240,7 @@ function AddJobDialog({
           {parseNote ? <p className="mt-2 rounded-lg border border-pine/25 bg-pine-soft/45 px-2.5 py-1.5 text-[11.5px] leading-snug text-pine">{parseNote}</p> : null}
         </div>
 
+        {/* Main fields */}
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Company" htmlFor="job-company" hint="Required">
             <Input id="job-company" value={form.company} onChange={(e) => set("company", e.target.value)} placeholder="Acme Robotics" maxLength={200} required />
@@ -246,6 +275,7 @@ function AddJobDialog({
             <Input id="job-interview" type="datetime-local" value={form.interview_at} onChange={(e) => set("interview_at", e.target.value)} />
           </Field>
         </div>
+        {/* Full description, closed by default to keep the dialog short */}
         <div>
           <button type="button" onClick={() => setShowJd((v) => !v)} className="text-[12px] font-medium text-muted underline-offset-4 hover:text-orange hover:underline">
             {showJd ? "Hide full job description" : "Paste / review full job description manually"}
@@ -254,6 +284,7 @@ function AddJobDialog({
             <Textarea value={form.job_description} onChange={(e) => set("job_description", e.target.value)} rows={5} placeholder="Full job description…" className="mt-2 text-[13px]" aria-label="Full job description" />
           ) : null}
         </div>
+        {/* Which library documents to copy to this application */}
         <fieldset className="rounded-xl border border-line p-3">
           <legend className="px-1 text-sm font-semibold">Application documents</legend>
           {library.isError && <ErrorState message={errorMessage(library.error)} onRetry={() => void library.refetch()} />}
@@ -284,6 +315,10 @@ function AddJobDialog({
 // Draft editor with explicit send confirmation
 // ---------------------------------------------------------------------------
 
+/**
+ * One email draft: edit, save, discard, and send after a separate confirmation.
+ * A draft that was sent or discarded is shown read-only. onChanged reloads the job and its drafts.
+ */
 function DraftCard({
   draft,
   gmail,
@@ -298,11 +333,14 @@ function DraftCard({
   const [body, setBody] = React.useState(draft.body ?? "");
   const [saving, setSaving] = React.useState(false);
   const [sendOpen, setSendOpen] = React.useState(false);
+  // The job's files are only needed in the send dialog. Same cache key as JobDocuments, so new uploads show up here.
   const files = useQuery({
     queryKey: ["job", draft.job_application_id, "documents"],
     queryFn: () => api.get<Attachment[]>(`/jobs/${draft.job_application_id}/attachments`),
     enabled: sendOpen && !!draft.job_application_id,
   });
+  // null = the user has not touched the checkboxes, so use the default: for an application email, the first file
+  // of each kind (cover letter, resume); for other emails, no files.
   const [chosen, setChosen] = React.useState<string[] | null>(null);
   const defaultFiles = documentKinds.flatMap((kind) => files.data?.find((f) => f.kind === kind)?.id ?? []);
   const attachmentIds = chosen ?? (draft.purpose === "application" ? defaultFiles : []);
@@ -310,6 +348,7 @@ function DraftCard({
   const [markTaskDone, setMarkTaskDone] = React.useState(true);
   const [discarding, setDiscarding] = React.useState(false);
 
+  // Reload the fields only when the draft was saved on the server. A normal refetch must not wipe unsaved typing.
   React.useEffect(() => {
     setTo(draft.to_email ?? "");
     setSubject(draft.subject ?? "");
@@ -337,6 +376,7 @@ function DraftCard({
     }
   }
 
+  /** Discards the draft on the server. There is no question first. */
   async function discard() {
     setDiscarding(true);
     try {
@@ -350,6 +390,10 @@ function DraftCard({
     }
   }
 
+  /**
+   * Really sends the email. Only called from the confirmation dialog.
+   * Saves first, because the server sends its stored copy: this way what goes out is what the user just reviewed.
+   */
   async function sendNow() {
     if (sending) return;
     setSending(true);
@@ -383,6 +427,7 @@ function DraftCard({
           </button>
         ) : null}
       </div>
+      {/* Editable fields */}
       <div className="mt-3 space-y-2">
         <Field label="To" htmlFor={`draft-to-${draft.id}`}>
           <Input id={`draft-to-${draft.id}`} type="email" value={to} onChange={(e) => setTo(e.target.value)} disabled={!isDraft} placeholder="recruiter@company.com" />
@@ -398,6 +443,7 @@ function DraftCard({
         <p className="mt-2 flex items-center gap-1.5 text-[11.5px] text-pine"><CheckCircle2 className="h-3.5 w-3.5" /> Sent {relativeTime(draft.sent_at)} via Gmail.</p>
       ) : null}
       {draft.error ? <p className="mt-2 text-[11.5px] text-danger">{draft.error}</p> : null}
+      {/* Actions. "Review & send" only opens the dialog, and starts again from the default attachments. */}
       {isDraft ? (
         <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
           <Button variant="outline" size="sm" loading={saving} onClick={() => void save()}><Save className="h-3.5 w-3.5" /> Save draft</Button>
@@ -408,6 +454,7 @@ function DraftCard({
         </div>
       ) : null}
 
+      {/* Confirmation dialog. It cannot be closed while the email is being sent. */}
       <Modal
         open={sendOpen}
         onOpenChange={(v) => { if (!sending) setSendOpen(v); }}
@@ -424,6 +471,7 @@ function DraftCard({
         }
       >
         <div className="space-y-3">
+          {/* Gmail state: not set up on the server, not connected by this user, or ready */}
           {!gmail?.configured ? (
             <div className="rounded-xl border border-amber/35 bg-amber-soft/60 p-3 text-[12.5px] leading-relaxed text-amber">
               <p className="flex items-center gap-1.5 font-medium"><TriangleAlert className="h-4 w-4" /> Gmail sending is not configured</p>
@@ -441,6 +489,7 @@ function DraftCard({
               Sending from <span className="mono">{gmail.email || "your connected Gmail account"}</span>.
             </div>
           )}
+          {/* Preview. Text between ** is shown bold, as it will be in the email. Built from elements, never as raw HTML. */}
           <div className="rounded-xl border border-line bg-surface-2/50 p-3.5">
             <div className="grid grid-cols-[52px_minmax(0,1fr)] gap-x-2 gap-y-1.5 text-[13px]">
               <span className="eyebrow !text-[9.5px] pt-0.5">To</span><span className="break-all font-medium text-ink">{to || "—"}</span>
@@ -450,6 +499,7 @@ function DraftCard({
               index % 2 ? <strong key={index}>{part.slice(2, -2)}</strong> : part
             )}</div>
           </div>
+          {/* Files to attach. Sending waits until this list has loaded. */}
           {draft.job_application_id && <fieldset className="space-y-1 rounded-xl border border-line p-3">
             <legend className="px-1 text-sm font-semibold">Attachments to send</legend>
             {files.isError ? <ErrorState message={errorMessage(files.error)} onRetry={() => void files.refetch()} /> :
@@ -476,6 +526,10 @@ function DraftCard({
 // Job detail sheet
 // ---------------------------------------------------------------------------
 
+/**
+ * Side sheet for one application. jobId null means closed.
+ * The parts that change data reload the job afterwards, so the timeline and the board stay correct.
+ */
 function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => void }) {
   const qc = useQueryClient();
   const refreshTasks = useRefreshTasks();
@@ -483,6 +537,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
   const draftsQuery = useDrafts(jobId ? { job_id: jobId } : {});
   const gmail = useGmailStatus();
   const job = jobQuery.data;
+  // Form values. They are copied from the job once (see the effect below) and then belong to the user.
   const [stage, setStage] = React.useState("");
   const [stageNote, setStageNote] = React.useState("");
   const [moving, setMoving] = React.useState(false);
@@ -500,8 +555,11 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
   });
   const [savingDetails, setSavingDetails] = React.useState(false);
   const [showDescription, setShowDescription] = React.useState(true);
+  // Id of the job the form was filled from.
   const loadedJobId = React.useRef<string | null>(null);
 
+  // Fill the form when another job is opened. Skipped when the same job is only refetched,
+  // for example after adding a note, so unsaved edits are not lost.
   React.useEffect(() => {
     if (!job || loadedJobId.current === job.id) return;
     loadedJobId.current = job.id;
@@ -509,6 +567,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
     setStage(job.stage);
     setStageNote("");
     setNote("");
+    // Suggest the kind of email that fits the current stage.
     setPurpose(job.stage === "applied" || job.stage === "follow_up_required" ? "follow_up" : job.stage === "interview_completed" ? "thank_you" : job.stage === "interview_scheduled" ? "interview_confirmation" : job.stage === "offer_received" ? "negotiation" : "application");
     setTone("professional");
     setInstructions("");
@@ -524,6 +583,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
     });
   }, [job]);
 
+  /** Reloads this job (with its documents), the board, its drafts and the dashboard. */
   async function refreshJob() {
     if (!jobId) return;
     await Promise.all([
@@ -534,6 +594,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
     ]);
   }
 
+  /** Moves the job to the chosen stage. The API records it in the timeline and updates the reminders. */
   async function moveStage() {
     if (!job || !stage || stage === job.stage || moving) return;
     setMoving(true);
@@ -564,6 +625,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
     }
   }
 
+  /** Saves the Details form. All fields are sent, so clearing one removes its value. */
   async function saveDetails() {
     if (!job || savingDetails) return;
     if (details.recruiter_email.trim() && !/^\S+@\S+\.\S+$/.test(details.recruiter_email.trim())) {
@@ -592,6 +654,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
     }
   }
 
+  /** Asks the API to write a draft from the saved job, resume and instructions. Only creates a draft; nothing is sent. */
   async function generateDraft() {
     if (!job || generating) return;
     setGenerating(true);
@@ -609,6 +672,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
 
   const trashed = useTrashedToast();
 
+  /** Moves the job to the trash and offers Undo. Tasks linked to it are kept. */
   async function deleteJob() {
     if (!job) return;
     setDeleting(true);
@@ -648,6 +712,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
         </div>
       ) : (
         <>
+          {/* Header: role, company, stage, delete and close */}
           <header className="shrink-0 border-b border-line px-5 pb-4 pt-4">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
@@ -672,6 +737,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
             ) : null}
           </header>
 
+          {/* Section tabs */}
           <nav aria-label="Application workspace" className="flex shrink-0 gap-1 overflow-x-auto border-b border-line px-4">
             {["Overview", "Documents", "Email drafts", "Timeline"].map((item) => (
               <button type="button" key={item} aria-current={section === item ? "page" : undefined} onClick={() => setSection(item)}
@@ -682,6 +748,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
           </nav>
           <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
             <div className="space-y-6">
+              {/* The other sections stay mounted and are only not shown, so typed text survives a tab change. */}
               {section === "Documents" && <>
                 <JobDocuments jobId={job.id} />
                 <Button variant="outline" size="sm" onClick={() => { setPurpose("application"); setSection("Email drafts"); }}>
@@ -718,6 +785,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
                 </div>
               </section>
 
+              {/* Editable details */}
               <section hidden={section !== "Overview"} aria-label="Application details">
                 <div className="mb-2 eyebrow">Details</div>
                 <div className="grid gap-3 sm:grid-cols-2">
@@ -739,6 +807,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
                     ) : null}
                   </div>
                 </div>
+                {/* The text the job was first created from, for reference */}
                 {job.original_text && <details className="mt-3 rounded-xl border border-line px-3 py-2">
                   <summary className="cursor-pointer text-sm font-medium">Context</summary>
                   <div className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words text-sm text-ink-2">{job.original_text}</div>
@@ -748,6 +817,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
                 </div>
               </section>
 
+              {/* Email drafts: options for a new one, then the existing ones */}
               <section hidden={section !== "Email drafts"} aria-label="Email drafts">
                 <div className="mb-2 flex flex-wrap items-end justify-between gap-2">
                   <div><div className="eyebrow">Grounded drafts</div><h3 className="mt-0.5 font-display text-[21px] tracking-tight">Emails for this role</h3></div>
@@ -814,6 +884,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
         </>
       )}
 
+      {/* Delete question */}
       <ConfirmDialog
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
@@ -831,12 +902,15 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
 // Pipeline page
 // ---------------------------------------------------------------------------
 
+/** The page itself: header numbers, document library, search, the stage board and bulk actions. */
 export default function JobsPage() {
   const qc = useQueryClient();
+  // The input updates at once; the request uses the debounced copy, 250 ms after the last key.
   const [search, setSearch] = React.useState("");
   const [debounced, setDebounced] = React.useState("");
   const [activeOnly, setActiveOnly] = React.useState(false);
   const [addOpen, setAddOpen] = React.useState(false);
+  // The job open in the side sheet.
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const jobsQuery = useJobs({ search: debounced || undefined, active_only: activeOnly });
 
@@ -846,8 +920,10 @@ export default function JobsPage() {
   }, [search]);
 
   const jobs = jobsQuery.data?.items ?? [];
+  // Counts from the server cover all applications. They ignore the search and the "active only" switch.
   const counts = jobsQuery.data?.stage_counts ?? {};
 
+  // Sort the jobs into columns. Late follow-ups come first, then the saved order.
   const byStage = React.useMemo(() => {
     const map: Record<string, JobApplication[]> = {};
     for (const s of JOB_STAGES) map[s.value] = [];
@@ -856,12 +932,14 @@ export default function JobsPage() {
     return map;
   }, [jobs]);
 
+  // Ids in screen order, column by column, so selecting a range with Shift matches what the user sees.
   const selection = useSelection(JOB_STAGES.flatMap((s) => byStage[s.value] ?? []).map((j) => j.id));
   const trashed = useTrashedToast();
   const refreshTasks = useRefreshTasks();
   const [confirmBulk, setConfirmBulk] = React.useState(false);
   const [bulkBusy, setBulkBusy] = React.useState(false);
 
+  /** Applies one action to all selected jobs. Deleting moves them to the trash and offers Undo. */
   async function runBulk(action: "delete" | "stage", stage?: string) {
     const ids = selection.ids;
     setBulkBusy(true);
@@ -880,6 +958,7 @@ export default function JobsPage() {
     }
   }
 
+  /** After adding a job: reload the board and open the new job. */
   async function onCreated(job: JobApplication) {
     setAddOpen(false);
     await qc.invalidateQueries({ queryKey: ["jobs"] });
@@ -887,12 +966,15 @@ export default function JobsPage() {
     setSelectedId(job.id);
   }
 
+  // The first five stages are the ones still running; offers, rejections and withdrawals come after them.
   const activeCount = JOB_STAGES.slice(0, 5).reduce((n, s) => n + (counts[s.value] ?? 0), 0);
   const offerCount = counts.offer_received ?? 0;
+  // Counts only the jobs now on screen, unlike the two numbers above.
   const followUps = jobs.filter((j) => j.follow_up_overdue).length;
 
   return (
     <div className="space-y-5">
+      {/* Title and key numbers */}
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="eyebrow flex items-center gap-2"><BriefcaseBusiness className="h-3.5 w-3.5 text-orange" /> Pipeline ledger</div>
@@ -911,6 +993,7 @@ export default function JobsPage() {
 
       <DocumentLibrary />
 
+      {/* Search and stage switch. data-page-search lets the "/" shortcut find the input. */}
       <div className="card flex flex-wrap items-center gap-2 p-2.5 sm:p-3">
         <div className="relative min-w-[220px] flex-1 sm:max-w-[360px]">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
@@ -952,6 +1035,7 @@ export default function JobsPage() {
       ) : (
         <>
         <SelectAllBar selection={selection} shown={jobs.length} noun="application" />
+        {/* The board: one column per stage, scrolls sideways */}
         <div className="grid auto-cols-[276px] grid-flow-col gap-3 overflow-x-auto pb-3" role="region" aria-label="Application pipeline">
           {JOB_STAGES.map((s) => {
             const items = byStage[s.value] ?? [];
@@ -971,6 +1055,7 @@ export default function JobsPage() {
                   ) : (
                     items.map((job) => (
                       <div key={job.id} className="relative">
+                      {/* Next to the card button, not inside it: a button must not contain another control. */}
                       <SelectBox checked={selection.selected.has(job.id)} label={`Select ${job.company}`} onToggle={(shift) => selection.toggle(job.id, shift)} className="absolute right-3 top-3 z-10" />
                       <button type="button" onClick={() => setSelectedId(job.id)} className={cn(selection.selected.has(job.id) && "!border-orange/60 !bg-orange-soft/40", "group block w-full rounded-xl border border-line bg-surface p-3 text-left transition-all hover:-translate-y-0.5 hover:border-line-strong hover:shadow-[var(--shadow-card)]")}>
                         <div className="flex items-start justify-between gap-2 pr-6">
@@ -1002,6 +1087,7 @@ export default function JobsPage() {
         </>
       )}
 
+      {/* Actions for the selected applications */}
       <BulkBar selection={selection}>
         <Select value="" aria-label="Move selected applications to a stage" disabled={bulkBusy} onChange={(e) => (e.target.value ? void runBulk("stage", e.target.value) : undefined)} className={BULK_SELECT_CLASS}>
           <option value="" className="text-ink">Move to stage…</option>
@@ -1019,6 +1105,7 @@ export default function JobsPage() {
         onConfirm={() => void runBulk("delete")}
       />
 
+      {/* Always mounted; they open and close through their props. */}
       <AddJobDialog open={addOpen} onOpenChange={setAddOpen} onCreated={(job) => void onCreated(job)} />
       <JobSheet jobId={selectedId} onClose={() => setSelectedId(null)} />
     </div>

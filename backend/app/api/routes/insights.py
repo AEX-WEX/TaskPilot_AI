@@ -1,3 +1,4 @@
+"""Dashboard and analytics. Read-only routes that return data built by the services."""
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
@@ -21,6 +22,8 @@ async def get_analytics(days: int = Query(30, ge=7, le=180), user: User = Depend
     return await analytics.analytics_overview(db, user, days=days)
 
 
+# Written summary of a day, week or month. With ai=false, or when no model answers, it is built from the
+# numbers alone.
 @router.get("/analytics/summary")
 async def get_summary(
     period: str = Query("week", pattern="^(day|week|month)$"), ai: bool = True,

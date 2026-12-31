@@ -1,4 +1,9 @@
-"""AI settings, provider configuration, consent gating, routing/fallback/usage and mocked-LLM flows."""
+"""AI settings, provider configuration, consent gating, routing/fallback/usage and mocked-LLM flows.
+
+No test here calls a real model: ``fake_health`` replaces the reachability check and tests that need a
+reply patch ``ChatModelProvider.complete``. Key rules: cloud providers are used only with the user's consent, API keys
+are never returned, and every AI feature still works through the rules when the model fails.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -10,6 +15,7 @@ import pytest
 
 from tests.conftest import API, signup
 
+# A fake key; tests search responses and the database for it to prove that it does not leak.
 SECRET_KEY = "sk-live-1234567890abcdef"
 
 
@@ -38,6 +44,7 @@ def fake_health(monkeypatch):
 
 
 async def _load_user(user_id: str):
+    """Return an open database session and the user, for calling the router directly. The caller closes the session."""
     from app.core.db import SessionLocal
     from app.models.user import User
 
@@ -170,6 +177,7 @@ async def test_provider_overview_upsert_masking_and_reset(client, user, fake_hea
     assert openai["in_active_chain"] is False, "a cloud provider must never be used without explicit consent"
     assert openai["circuit"]["state"] == "closed"
 
+    # Read the row directly: the API never shows the stored value.
     from app.core.crypto import decrypt_secret
     from app.core.db import SessionLocal
     from app.models.user import ProviderConfig
@@ -224,6 +232,7 @@ async def test_provider_overview_upsert_masking_and_reset(client, user, fake_hea
 
 
 def select_provider(model, user_id, provider):
+    """Query for one user's saved settings of one provider."""
     from sqlalchemy import select
 
     return select(model).where(model.user_id == uuid.UUID(user_id), model.provider == provider)
@@ -247,6 +256,7 @@ async def test_provider_test_models_and_health_cache(client, user, fake_health, 
     assert (await client.get(f"{API}/ai/providers/nope/models")).status_code == 404
 
     # Ad-hoc credentials can be tested without saving them.
+    # First model call answers, the next one fails, to cover both results of a "deep" test (a real prompt).
     calls = {"n": 0}
 
     async def _complete(self, messages, *, schema=None, temperature=None, max_tokens=None, timeout=None):
@@ -278,6 +288,7 @@ async def test_provider_test_models_and_health_cache(client, user, fake_health, 
 async def test_cloud_consent_gates_chain_resolution(client, user, fake_health):
     from app.llm_providers.router import router as llm_router
 
+    # Provider names in the order the router would try them.
     async def chain(**kwargs):
         db, u = await _load_user(user["user"]["id"])
         try:
@@ -357,6 +368,7 @@ async def test_router_retries_fallback_and_usage_logging(client, user, fake_heal
     await client.put(f"{API}/ai/providers/ollama", json={"enabled": True, "model": "qwen3:4b"})
     await client.put(f"{API}/ai/providers/openai", json={"enabled": True, "api_key": SECRET_KEY, "model": "gpt-4o-mini"})
 
+    # Ollama always fails with a retryable error; OpenAI answers.
     calls: list[str] = []
 
     async def fake_complete(self, messages, *, schema=None, temperature=None, max_tokens=None, timeout=None):
@@ -428,10 +440,12 @@ async def test_router_retries_fallback_and_usage_logging(client, user, fake_heal
 
 
 async def _instant_sleep(_seconds):
+    """Replaces ``asyncio.sleep`` so the router's wait between retries takes no time."""
     return None
 
 
 def _chain_error():
+    """Imported late, like the other ``app`` imports in this file."""
     from app.llm_providers.base import ProviderChainError
 
     return ProviderChainError
@@ -444,6 +458,7 @@ async def test_circuit_breaker_skips_open_provider_and_recovers(client, user, fa
     from app.llm_providers.router import router as llm_router
 
     # --- Unit: thresholds, opening, cooldown half-open probe and reset ---------------
+    # The breaker stops calling a provider that keeps failing, and tries it again after a cooldown.
     cb = CircuitBreakers(threshold=2, cooldown_seconds=60)
     assert cb.allow("k") is True
     cb.record_failure("k", "first")
@@ -483,6 +498,7 @@ async def test_circuit_breaker_skips_open_provider_and_recovers(client, user, fa
             await db.close()
         assert excinfo.value.errors[0]["kind"] == "auth" and excinfo.value.errors[0]["retryable"] is False
     assert calls == ["ollama"] * 3, "non-retryable errors must not be retried"
+    # Breakers are kept per user and provider, so one user's bad key does not block others.
     key = f"{user['user']['id']}:ollama"
     assert llm_router.breakers.snapshot(key)["state"] == "open" and llm_router.breakers.snapshot(key)["failures"] == 3
 
@@ -503,6 +519,7 @@ async def test_circuit_breaker_skips_open_provider_and_recovers(client, user, fa
     assert any(r["error"] == "circuit_open" for r in usage["recent"])
 
     # After the cooldown the breaker probes, succeeds, and closes again.
+    # Move the opening time back instead of waiting for the real cooldown.
     llm_router.breakers._states[key].opened_at = time.monotonic() - llm_router.breakers.cooldown - 1
     mode["fail"] = False
     db, u = await _load_user(user["user"]["id"])
@@ -516,6 +533,7 @@ async def test_circuit_breaker_skips_open_provider_and_recovers(client, user, fa
     assert usage["successful_calls"] == 1 and usage["circuit_states"]["ollama"]["state"] == "closed"
 
 
+# A timeout is not retried: the router goes straight on to the next provider.
 async def test_nvidia_is_asked_first_and_a_slow_reply_falls_back_to_local(client, user, fake_health, monkeypatch):
     from app.llm_providers.base import LLMResult, ProviderError
     from app.llm_providers.providers import ChatModelProvider
@@ -637,6 +655,7 @@ async def test_ai_backed_capture_classifies_prioritizes_and_links_tasks(client, 
     await client.put(f"{API}/ai/providers/ollama", json={"enabled": True, "model": "qwen3:4b"})
     seen: list[tuple[str, str | None]] = []
 
+    # Return a fixed answer for each pipeline step; the requested schema tells which step is asking.
     async def fake_complete(self, messages, *, schema=None, temperature=None, max_tokens=None, timeout=None):
         name = schema.__name__ if schema else None
         seen.append((self.cfg.provider, name))
@@ -718,6 +737,7 @@ async def test_ai_backed_capture_classifies_prioritizes_and_links_tasks(client, 
     assert first["ai_meta"]["capture"]["ai_used"] is True
     assert first["ai_meta"]["capture"]["provider"] == "ollama"
 
+    # ``depends_on_index=0`` from the model became a real link to the first task.
     assert second["title"] == "Review the press release"
     assert second["category_source"] == "ai" and second["ai_suggested_priority"] == 2
     assert [d["id"] for d in second["depends_on"]] == [first["id"]]
@@ -740,6 +760,7 @@ async def test_ai_backed_email_draft_jd_parsing_and_summary(client, user, fake_h
     await client.put(f"{API}/ai/providers/ollama", json={"enabled": True, "model": "qwen3:4b"})
     calls: list[str | None] = []
 
+    # One fake answer per feature, chosen by the requested schema.
     async def fake_complete(self, messages, *, schema=None, temperature=None, max_tokens=None, timeout=None):
         calls.append(schema.__name__ if schema else None)
         common = {"provider": self.cfg.provider, "model": self.cfg.model, "latency_ms": 30, "prompt_tokens": 50, "completion_tokens": 40}

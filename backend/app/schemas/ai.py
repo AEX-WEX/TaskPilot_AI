@@ -1,3 +1,7 @@
+"""Request and response shapes for AI settings, providers and usage (routes/ai.py).
+
+In the ``...Update`` schemas every field is optional; only the fields that were sent are changed.
+"""
 from __future__ import annotations
 
 from datetime import datetime
@@ -20,6 +24,7 @@ class AISettingsOut(BaseModel):
     embedding_enabled: bool = True
 
 
+# The limits keep the values within a sensible range for model calls.
 class AISettingsUpdate(BaseModel):
     mode: Literal["local_only", "cloud_preferred", "local_preferred"] | None = None
     local_model: str | None = Field(default=None, max_length=160)
@@ -32,6 +37,7 @@ class AISettingsUpdate(BaseModel):
     embedding_enabled: bool | None = None
 
 
+# One provider as shown in Settings. It never holds the real key, only a masked one.
 class ProviderConfigOut(BaseModel):
     provider: str
     label: str
@@ -49,10 +55,13 @@ class ProviderConfigOut(BaseModel):
     default_base_url: str | None = None
     suggested_model: str | None = None
     health: dict[str, Any] = Field(default_factory=dict)
+    # Circuit breaker state: a provider that keeps failing is skipped for a while.
     circuit: dict[str, Any] = Field(default_factory=dict)
+    # True when the current mode would actually use this provider.
     in_active_chain: bool = False
 
 
+# An empty api_key keeps the stored key. Use clear_api_key to remove it.
 class ProviderUpdate(BaseModel):
     enabled: bool | None = None
     model: str | None = Field(default=None, max_length=160)
@@ -64,6 +73,7 @@ class ProviderUpdate(BaseModel):
     max_tokens: int | None = Field(default=None, ge=16, le=32000)
 
 
+# Unsaved values to test. Fields left out use the saved ones. deep also asks the model for a short reply.
 class ProviderTestIn(BaseModel):
     api_key: str | None = None
     base_url: str | None = None

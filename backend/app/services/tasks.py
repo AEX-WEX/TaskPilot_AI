@@ -1,4 +1,11 @@
-"""Task service: CRUD, subtasks, dependencies, recurrence, bulk ops and serialization."""
+"""Task service: create, update, complete, repeat, bulk-edit, list and serialize tasks.
+
+The main write path for tasks. Used by the task API routes, the AI capture pipeline, the trash and
+the scheduler. Priority rules live in ``services.priority``, repeat rules in ``services.recurrence``
+and reminders in ``services.reminders``; this module combines them.
+
+Sessions are async with autoflush off, so code here flushes before queries that must see new rows.
+"""
 from __future__ import annotations
 
 import uuid
@@ -55,6 +62,10 @@ async def log_activity(
     detail: str | None = None,
     meta: dict | None = None,
 ) -> None:
+    """Add an entry to the activity history. Does not commit.
+
+    The title is copied, so the entry still makes sense after the task is permanently deleted.
+    """
     db.add(
         TaskActivity(
             user_id=user_id,
@@ -74,6 +85,7 @@ async def _get_categories(db: AsyncSession, user_id: uuid.UUID) -> list[Category
 
 
 async def get_category_or_404(db: AsyncSession, user_id: uuid.UUID, category_id: uuid.UUID) -> Category:
+    """Load a category of this user. Another user's category also gives a 404."""
     cat = (
         await db.execute(select(Category).where(Category.id == category_id, Category.user_id == user_id))
     ).scalar_one_or_none()
@@ -83,6 +95,7 @@ async def get_category_or_404(db: AsyncSession, user_id: uuid.UUID, category_id:
 
 
 async def get_task_or_404(db: AsyncSession, user: User, task_id: uuid.UUID) -> Task:
+    """Load a task of this user. Another user's task, or one in the trash, also gives a 404."""
     task = (
         await db.execute(select(Task).where(Task.id == task_id, Task.user_id == user.id))
     ).unique().scalar_one_or_none()
@@ -92,6 +105,7 @@ async def get_task_or_404(db: AsyncSession, user: User, task_id: uuid.UUID) -> T
 
 
 async def get_or_create_tags(db: AsyncSession, user_id: uuid.UUID, names: list[str]) -> list[Tag]:
+    """Tag rows for these names, ignoring case and duplicates. Missing tags are created (no commit)."""
     result: list[Tag] = []
     for raw in names:
         name = " ".join(str(raw).strip().split())[:32]
@@ -112,6 +126,7 @@ async def get_or_create_tags(db: AsyncSession, user_id: uuid.UUID, names: list[s
 
 
 async def _next_position(db: AsyncSession, user_id: uuid.UUID, parent_id: uuid.UUID | None) -> int:
+    """Next free place at the end of the manual order, counted among tasks with the same parent."""
     stmt = select(func.max(Task.position)).where(Task.user_id == user_id)
     stmt = stmt.where(Task.parent_id == parent_id) if parent_id else stmt.where(Task.parent_id.is_(None))
     current = (await db.execute(stmt)).scalar_one_or_none()
@@ -119,6 +134,10 @@ async def _next_position(db: AsyncSession, user_id: uuid.UUID, parent_id: uuid.U
 
 
 def normalize_recurrence(value) -> dict | None:
+    """Clean a repeat rule from the API or the AI into the dict stored on the task.
+
+    Returns None when there is no rule or the frequency is unknown. ``days`` uses 0 = Monday.
+    """
     if value is None:
         return None
     data = value.model_dump() if hasattr(value, "model_dump") else dict(value)
@@ -137,6 +156,7 @@ def normalize_recurrence(value) -> dict | None:
 
 
 def _deps_satisfied(status: str | None) -> bool:
+    # An archived dependency was never finished, so it still blocks.
     return status in ("completed",)
 
 
@@ -152,6 +172,10 @@ async def serialize_tasks(
     include_activity: bool = False,
     now: datetime | None = None,
 ) -> list[TaskOut]:
+    """Turn tasks into API objects, with subtasks, dependencies, job, streak and (optionally) history.
+
+    Related rows are loaded in one query per kind for the whole list, not one per task.
+    """
     if not tasks:
         return []
     now = ensure_utc(now) or utcnow()
@@ -169,6 +193,7 @@ async def serialize_tasks(
             subs_by_parent[sub.parent_id].append(sub)
 
     all_ids = ids + [s.id for s in subtasks]
+    # Dependency rows in both directions: what these tasks wait for, and what waits for them.
     dep_rows = (
         await db.execute(
             select(TaskDependency.task_id, TaskDependency.depends_on_task_id).where(
@@ -184,6 +209,7 @@ async def serialize_tasks(
         ).all():
             related_map[row[0]] = row
 
+    # A related task in the trash is missing from related_map, so it neither shows nor blocks.
     depend_on_map: dict[uuid.UUID, list[DependencyRef]] = defaultdict(list)
     blocks_map: dict[uuid.UUID, list[DependencyRef]] = defaultdict(list)
     for task_id, dep_id in dep_rows:
@@ -217,10 +243,12 @@ async def serialize_tasks(
                 select(TaskActivity).where(TaskActivity.task_id.in_(ids)).order_by(TaskActivity.created_at.desc()).limit(400)
             )
         ).scalars().all()
+        # At most 40 entries per task, newest first (and 400 for the whole call).
         for row in rows:
             if len(activity_map[row.task_id]) < 40:  # type: ignore[index]
                 activity_map[row.task_id].append(ActivityOut.model_validate(row))  # type: ignore[index]
 
+    # The timezone is only needed to work out streaks, so look it up only for repeating tasks.
     tz_name = None
     if any(t.recurrence for t in tasks):
         tz_name = (await db.execute(select(User.timezone).where(User.id == user_id))).scalar_one_or_none()
@@ -231,6 +259,7 @@ async def serialize_tasks(
         subs = subs_by_parent.get(t.id, [])
         depends_on = depend_on_map.get(t.id, [])
         blocks_all = blocks_map.get(t.id, [])
+        # Finished or archived tasks are no longer held up by this one.
         blocks = [b for b in blocks_all if b.status == "active"]
         p = int(t.priority)
         out.append(
@@ -311,6 +340,7 @@ def _rule_evaluate(
     job: JobApplication | None,
     tags: list[str] | None = None,
 ) -> PriorityResult:
+    """Run the rule engine on a task's current values. Changes nothing."""
     return evaluate_priority(
         title=task.title,
         description=task.description,
@@ -341,7 +371,11 @@ async def recompute_priority(
     now: datetime | None = None,
     allow_suggestion: bool = True,
 ) -> None:
-    """Recompute the rule score. AI suggestion + manual override rules are applied here."""
+    """Update a task's score, priority and explanation. Does not commit.
+
+    Order of precedence: the user's manual choice, then the AI suggestion, then the rule score. The
+    rule score is always stored too, so the user can compare. A subtask just copies its parent.
+    """
     if task.parent_id is not None:
         parent = await db.get(Task, task.parent_id)
         if parent is not None:
@@ -372,6 +406,7 @@ async def recompute_priority(
     task.priority_score = rule.score
     task.priority_factors = rule.factors
 
+    # The user chose the priority: keep it, and only refresh the score and the explanation.
     if task.priority_override:
         task.priority_source = "user"
         task.priority_explanation = (
@@ -393,6 +428,7 @@ async def recompute_priority(
         task.priority_source = "rule"
         task.priority_explanation = rule.explanation
 
+    # A suggested deadline only makes sense while there is no real one, and only for P0/P1 tasks.
     if task.due_at is not None:
         task.suggested_due_at = None
         task.suggested_due_reason = None
@@ -403,6 +439,8 @@ async def recompute_priority(
 
 
 async def apply_classification(task: Task, categories: list[Category], *, force: bool = False) -> None:
+    """Set the category from keywords. Skips subtasks, and tasks whose category the user chose
+    (unless ``force``)."""
     if task.parent_id is not None:
         return
     if task.category_override and not force:
@@ -420,6 +458,7 @@ async def apply_classification(task: Task, categories: list[Category], *, force:
 # --------------------------------------------------------------------------------------
 
 async def _user_dependency_edges(db: AsyncSession, user_id: uuid.UUID) -> dict[uuid.UUID, set[uuid.UUID]]:
+    """All "depends on" links of the user, as task id -> ids it depends on."""
     rows = (
         await db.execute(
             select(TaskDependency.task_id, TaskDependency.depends_on_task_id)
@@ -449,6 +488,11 @@ def _would_cycle(edges: dict[uuid.UUID, set[uuid.UUID]], task_id: uuid.UUID, new
 
 
 async def set_dependencies(db: AsyncSession, user: User, task: Task, depends_on_ids: list[uuid.UUID]) -> tuple[set[uuid.UUID], set[uuid.UUID]]:
+    """Replace the dependencies of a task. Flushes but does not commit. Returns (old ids, new ids).
+
+    Every id must be a task of this user (404 otherwise). A link to itself or one that closes a circle
+    is refused, because those tasks could never be unblocked.
+    """
     unique_ids = []
     for dep_id in depends_on_ids:
         if dep_id == task.id:
@@ -465,7 +509,8 @@ async def set_dependencies(db: AsyncSession, user: User, task: Task, depends_on_
     edges = await _user_dependency_edges(db, user.id)
     old_ids = set(edges.get(task.id, set()))
     new_ids = set(unique_ids)
-    # Temporarily evaluate against old edges minus removed ones.
+    # Links being removed can stay in the graph: they start at this task, and the search stops as
+    # soon as it reaches this task, so they never change the answer.
 
     for dep_id in new_ids - old_ids:
         if _would_cycle(edges, task.id, dep_id):
@@ -498,16 +543,22 @@ async def spawn_next_occurrence(
     categories: list[Category] | None = None,
     history: dict | None = None,
 ) -> Task | None:
+    """Create the next occurrence of a repeating task that was just completed. Does not commit.
+
+    Returns None when the task does not repeat, the repeat rule has ended, or the next one exists.
+    """
     if not task.recurrence or task.parent_id is not None:
         return None
     now = ensure_utc(now) or utcnow()
     assert now is not None
+    # Look in the trash too: a next occurrence the user deleted must not come back.
     existing = (
         await db.execute(select(Task).where(Task.recurrence_parent_id == task.id).limit(1).execution_options(**INCLUDE_TRASHED))
     ).scalars().first()
     streak = recurring.streak_after(
         task.streak_state, task.recurrence, task.due_at, ensure_utc(task.completed_at) or now, user.timezone
     )
+    # Completed again after being reopened: the next one is already there, only its streak changes.
     if existing is not None:
         if existing.status == "active":
             existing.streak_state = streak
@@ -516,6 +567,7 @@ async def spawn_next_occurrence(
     if next_due is None:
         return None
 
+    # A manual priority is carried over; otherwise the new task is scored again for its new date.
     inherited_priority = task.priority if task.priority_override else None
     child = await insert_task(
         db,
@@ -546,6 +598,7 @@ async def spawn_next_occurrence(
         history=history,
         activity_detail=f"Next occurrence created from “{task.title}”.",
     )
+    # Subtasks are copied as open, so each occurrence starts with a fresh checklist.
     sub_rows = (await db.execute(select(Task).where(Task.parent_id == task.id).order_by(Task.position.asc()))).scalars().all()
     for sub in sub_rows:
         db.add(
@@ -566,6 +619,7 @@ async def spawn_next_occurrence(
             )
         )
     await db.flush()
+    # repair_missing_recurrences() looks for this entry, so keep the action name in sync.
     await log_activity(
         db, user.id, task.id, task.title, "recurrence_spawned",
         f"Next occurrence scheduled for {iso(next_due)}.", {"next_task_id": str(child.id), "next_due_at": iso(next_due)},
@@ -579,6 +633,7 @@ async def _undo_next_occurrence(db: AsyncSession, user: User, task: Task) -> Non
     child = (await db.execute(select(Task).where(Task.recurrence_parent_id == task.id).limit(1))).scalars().first()
     if child is None or child.status != "active":
         return
+    # Any attachment, any history entry after "created", or any closed subtask means it was used.
     touched = child.attachments or (
         await db.execute(
             select(TaskActivity.id).where(TaskActivity.task_id == child.id, TaskActivity.action != "created").limit(1)
@@ -589,9 +644,12 @@ async def _undo_next_occurrence(db: AsyncSession, user: User, task: Task) -> Non
             await db.execute(select(Task.id).where(Task.parent_id == child.id, Task.status != "active").limit(1))
         ).scalar_one_or_none()
     if touched:
+        # Keep it, but take back the streak it got from the completion that is now undone.
         child.streak_state = task.streak_state
         return
     await reminders.remove_task_reminders(db, child.id, only_pending=False)
+    # Remove its history too: deleting a task only clears task_id on those rows, so they would stay
+    # in the recent activity list.
     await db.execute(delete(TaskActivity).where(TaskActivity.task_id == child.id))
     await db.delete(child)
     await db.flush()
@@ -646,6 +704,10 @@ async def roll_missed_daily_tasks(db: AsyncSession, *, now: datetime | None = No
 
 
 async def repair_missing_recurrences(db: AsyncSession, *, now: datetime | None = None, limit: int = 50) -> int:
+    """Safety net: create the next occurrence for completed repeating tasks that never got one. Commits.
+
+    Looks at all users, but only at the last 120 days. Run by the scheduler and by a Celery task.
+    """
     now = ensure_utc(now) or utcnow()
     assert now is not None
     cutoff = now - timedelta(days=120)
@@ -731,6 +793,12 @@ async def insert_task(
     activity_detail: str | None = None,
     position: int | None = None,
 ) -> Task:
+    """Create one task or subtask with its category, tags, dependencies, priority and reminders.
+
+    Shared by manual creation, AI capture, repeating tasks and duplicates. Pass ``commit=False`` to
+    create several tasks in one transaction, and ``pref``/``categories``/``history`` to avoid loading
+    them again for each task. A subtask takes category, priority and job from its parent.
+    """
     now = ensure_utc(now) or utcnow()
     assert now is not None
     pref = pref or await get_preferences(db, user.id)
@@ -758,6 +826,7 @@ async def insert_task(
         category_source = parent.category_source
         category_override = parent.category_override
     elif category is None:
+        # A throwaway task, never added to the session, just to run the classifier on the text.
         probe = Task(title=title, description=description, notes=notes, category_override=category_override)
         await apply_classification(probe, categories)
         category = probe.category
@@ -766,9 +835,11 @@ async def insert_task(
         category_source = category_source or "rule"
 
     recurrence_data = normalize_recurrence(recurrence)
+    # A daily task without a time gets a default one, otherwise it would never send a reminder.
     if parent is None and due_at is None and recurring.is_daily(recurrence_data):
         due_at = recurring.first_daily_due(recurrence_data, now, user.timezone)  # type: ignore[arg-type]
 
+    # Without a given priority this starts at 2 (Medium); recompute_priority() below sets the real one.
     task = Task(
         user_id=user.id,
         title=title,
@@ -813,6 +884,7 @@ async def insert_task(
 
     if depends_on:
         old_ids, new_ids = await set_dependencies(db, user, task, depends_on)
+        # The AI pipeline reads this to re-score the tasks that now block others.
         task._fresh_deps = new_ids  # type: ignore[attr-defined]
 
     # Flush tag links and dependency rows so the first priority evaluation sees them
@@ -839,6 +911,10 @@ async def insert_task(
 
 
 async def create_task(db: AsyncSession, user: User, data: TaskCreate) -> Task:
+    """Create a task from the "new task" form. Commits.
+
+    A category or priority the user picked is marked as an override, so the rules never change it.
+    """
     category = None
     cat_override = False
     if data.category_id is not None:
@@ -852,6 +928,7 @@ async def create_task(db: AsyncSession, user: User, data: TaskCreate) -> Task:
         user,
         title=data.title,
         description=data.description,
+        # Keep the text as first written: the summary feature works from it and replaces the description.
         ai_meta={"original_text": data.description} if data.description else None,
         notes=data.notes,
         link=data.link or pick_link(data.description),
@@ -872,6 +949,11 @@ async def create_task(db: AsyncSession, user: User, data: TaskCreate) -> Task:
 
 
 async def update_task(db: AsyncSession, user: User, task: Task, data: TaskUpdate) -> Task:
+    """Apply an edit to a task. Commits.
+
+    Only fields present in the request are touched (``model_fields_set``), so sending null clears an
+    optional field while leaving it out keeps it.
+    """
     fields = data.model_fields_set
     now = utcnow()
     assert now is not None
@@ -891,6 +973,7 @@ async def update_task(db: AsyncSession, user: User, task: Task, data: TaskUpdate
     if "description" in fields:
         new_desc = data.description if data.description else None
         if new_desc != task.description:
+            # First description this task gets: remember it as the original text for the summary feature.
             if new_desc and not task.description and not (task.ai_meta or {}).get("original_text"):
                 task.ai_meta = {**(task.ai_meta or {}), "original_text": new_desc}
             task.description = new_desc
@@ -906,6 +989,7 @@ async def update_task(db: AsyncSession, user: User, task: Task, data: TaskUpdate
         changes.append("link")
 
     if "category_id" in fields:
+        # Clearing the category means "Other". It still counts as the user's choice.
         if data.category_id is None:
             new_cat = find_category_by_slug(categories, "other") or (categories[0] if categories else None)
         else:
@@ -920,6 +1004,7 @@ async def update_task(db: AsyncSession, user: User, task: Task, data: TaskUpdate
                 changes.append(f"category → {new_cat.name}")
 
     if "priority" in fields and data.priority is not None:
+        # Picking the priority it already has also counts: it pins the value.
         if int(data.priority) != task.priority or not task.priority_override:
             task.priority = int(data.priority)
             task.priority_override = True
@@ -990,6 +1075,7 @@ async def update_task(db: AsyncSession, user: User, task: Task, data: TaskUpdate
 
 
 async def reset_priority_override(db: AsyncSession, user: User, task: Task) -> Task:
+    """Drop the manual priority and go back to the AI or rule priority. Commits."""
     task.priority_override = False
     await db.flush()
     await recompute_priority(db, user, task)
@@ -1001,6 +1087,7 @@ async def reset_priority_override(db: AsyncSession, user: User, task: Task) -> T
 
 
 async def accept_suggested_due(db: AsyncSession, user: User, task: Task) -> Task:
+    """Make the suggested deadline the real one, then update priority and reminders. Commits."""
     if task.suggested_due_at is None:
         raise BadRequestError("This task has no suggested deadline.")
     now = utcnow()
@@ -1032,10 +1119,16 @@ async def dismiss_suggested_due(db: AsyncSession, user: User, task: Task) -> Tas
 # --------------------------------------------------------------------------------------
 
 async def _transition_status(db: AsyncSession, user: User, task: Task, target: str, *, now: datetime, pref: UserPreference, categories: list[Category], history: dict) -> bool:
-    """target: completed | active (restore) | archived | unarchive. Returns True if changed."""
+    """Change the status with its side effects (history, reminders, next occurrence). Does not commit.
+
+    target: completed | active (restore) | archived | unarchive. "active" always reopens the task;
+    "unarchive" puts it back to what it was before archiving. Returns True if changed.
+    """
     if target == "completed":
         if task.status == "completed":
             return False
+        # Must run while the task is still active: a late daily task is moved to today first, so that
+        # completing it counts for today.
         await _skip_missed_days(db, user, task, now)
         task.status = "completed"
         task.completed_at = now
@@ -1075,6 +1168,7 @@ async def _transition_status(db: AsyncSession, user: User, task: Task, target: s
         if task.status != "archived":
             return False
         task.archived_at = None
+        # completed_at is kept while archived, so it tells whether the task was finished before.
         if task.completed_at is not None:
             task.status = "completed"
             await log_activity(db, user.id, task.id, task.title, "unarchived", "Returned to finished tasks.")
@@ -1089,6 +1183,7 @@ async def _transition_status(db: AsyncSession, user: User, task: Task, target: s
 
 
 async def transition_task(db: AsyncSession, user: User, task: Task, target: str, *, now: datetime | None = None) -> Task:
+    """Change the status of one task, see _transition_status(). Commits."""
     now = ensure_utc(now) or utcnow()
     assert now is not None
     pref = await get_preferences(db, user.id)
@@ -1121,9 +1216,11 @@ async def unarchive_task(db, user, task) -> Task:
 # --------------------------------------------------------------------------------------
 
 def _remove_files(stored_paths: list[str]) -> None:
+    """Delete uploaded files from disk. Best effort: a missing or locked file is ignored."""
     root = settings.upload_path
     for rel in stored_paths:
         try:
+            # Only delete inside the upload folder, whatever path is stored.
             p = (root / rel).resolve()
             if str(p).startswith(str(root)) and p.is_file():
                 p.unlink()
@@ -1132,10 +1229,15 @@ def _remove_files(stored_paths: list[str]) -> None:
 
 
 async def delete_task(db: AsyncSession, user: User, task: Task) -> None:
+    # Soft delete: the task can be restored until the trash expires.
     await trash.trash_tasks(db, user, [task], "Moved to trash.")
 
 
 async def duplicate_task(db: AsyncSession, user: User, task: Task) -> Task:
+    """Copy a task and its subtasks as a new open task. Commits once at the end.
+
+    Attachments and dependencies are not copied.
+    """
     subs = (await db.execute(select(Task).where(Task.parent_id == task.id).order_by(Task.position.asc()))).scalars().all()
     new_title = f"{task.title} (copy)"[:300]
     clone = await insert_task(
@@ -1177,6 +1279,7 @@ async def duplicate_task(db: AsyncSession, user: User, task: Task) -> Task:
 # --------------------------------------------------------------------------------------
 
 def _parse_priorities(priority: str | None) -> list[int]:
+    """Parse a filter like "0,1" into priorities. Invalid parts are ignored."""
     if not priority:
         return []
     out: list[int] = []
@@ -1204,6 +1307,7 @@ async def list_tasks(
     tz: str | None = None,
     include_activity: bool = False,
 ) -> TaskListOut:
+    """List top-level tasks for a view with filters, ready for the API. Unknown view or sort is a 400."""
     if view not in TASK_VIEWS:
         raise BadRequestError(f"Unknown view '{view}'.")
     if sort and sort not in TASK_SORTS:
@@ -1240,6 +1344,10 @@ async def bulk_action(
     due_at: datetime | None = None,
     tz: str | None = None,
 ) -> int:
+    """Apply one action to many tasks and commit once. Returns how many were affected.
+
+    Ids that do not exist or belong to another user are silently skipped.
+    """
     now = utcnow()
     assert now is not None
     pref = await get_preferences(db, user.id)
@@ -1271,6 +1379,7 @@ async def bulk_action(
         if priority is None or not (0 <= int(priority) <= 3):
             raise BadRequestError("A priority between 0 and 3 is required.")
         for t in tasks:
+            # A subtask always has the priority of its parent.
             if t.parent_id is not None:
                 continue
             t.priority = int(priority)
@@ -1313,6 +1422,7 @@ async def bulk_action(
             tzinfo = get_zone(tz or user.timezone)
             local_now = now.astimezone(tzinfo)
             day = local_now.date() if action == "today" else local_now.date() + timedelta(days=1)
+            # "Today" and "tomorrow" mean 18:00 in the user's timezone.
             target_due = datetime.combine(day, dtime(18, 0), tzinfo=tzinfo).astimezone(timezone.utc)
         for t in tasks:
             t.due_at = target_due
@@ -1330,6 +1440,11 @@ async def bulk_action(
 
 
 async def reorder_tasks(db: AsyncSession, user: User, ids: list[uuid.UUID]) -> int:
+    """Save a new manual order. Commits.
+
+    The given tasks share out the positions they already hold, so when the list was filtered, the
+    tasks that were not on screen keep their place.
+    """
     if not ids:
         return 0
     tasks = list(

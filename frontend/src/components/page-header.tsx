@@ -1,8 +1,11 @@
 "use client";
 
+/** Title area at the top of a page, so all pages look the same. Also a loading placeholder for a whole page. */
+
 import * as React from "react";
 import { cn } from "@/lib/utils";
 
+/** `actions` are buttons on the right. `children` go below the title row. */
 export function PageHeader({
   eyebrow,
   title,
@@ -33,6 +36,7 @@ export function PageHeader({
   );
 }
 
+/** Grey placeholder with the rough shape of a page. */
 export function PageSkeleton() {
   return (
     <div className="animate-pulse space-y-4" aria-hidden>

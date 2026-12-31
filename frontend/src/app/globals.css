@@ -1,8 +1,18 @@
+/*
+ * Global styles, loaded once by app/layout.tsx: fonts, the colour palette for light and dark, and the few
+ * shared classes that Tailwind utilities cannot express well.
+ * To change a colour, edit the variables below. Components use the names (paper, ink, pine...), not hex values.
+ */
 @import url("https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,400;1,9..144,500&family=Instrument+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=IBM+Plex+Mono:wght@400;500;600&display=swap");
 @import "tailwindcss";
 
+/* Dark mode follows the "dark" class that next-themes puts on <html>, not the system setting directly. */
 @custom-variant dark (&:where(.dark, .dark *));
 
+/*
+ * Light palette. paper = page background, surface = cards, ink = text, line = borders.
+ * orange, pine, amber, slate and aster are accents; each "-soft" colour is the matching pale background.
+ */
 :root {
   --paper: #f6f3ec;
   --paper-2: #efeadf;
@@ -43,6 +53,7 @@
   :root:has([data-chat-panel]) { --chat-w: 400px; }
 }
 
+/* Dark palette: the same names with other values, so components need no dark versions of their own. */
 .dark {
   --paper: #100f0e;
   --paper-2: #171513;
@@ -69,6 +80,10 @@
   color-scheme: dark;
 }
 
+/*
+ * Turns the variables into Tailwind names. "inline" makes the utilities point at the variables themselves,
+ * so colours change at once when the theme changes.
+ */
 @theme inline {
   --color-paper: var(--paper);
   --color-paper-2: var(--paper-2);
@@ -97,6 +112,7 @@
   --shadow-pop: var(--shadow-pop);
 }
 
+/* Base elements */
 * {
   border-color: var(--line);
 }
@@ -135,6 +151,7 @@ body::before {
   color: #fff8f2;
 }
 
+/* Shared text and surface classes used on most pages */
 h1, h2, h3, .font-display {
   font-family: var(--font-display);
   font-optical-sizing: auto;
@@ -173,7 +190,7 @@ h1, h2, h3, .font-display {
   background-image: radial-gradient(rgba(255, 255, 255, 0.06) 0.7px, transparent 0.7px);
 }
 
-/* Priority tick marks: 0..3 vertical bars, filled = urgency */
+/* Priority tick marks: four bars, more filled bars = more urgent (P0 fills all four, P3 fills one) */
 .tick {
   width: 3px;
   border-radius: 1px;
@@ -216,6 +233,7 @@ h1, h2, h3, .font-display {
 .animate-slide-in-right { animation: slide-in-right 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
 .animate-rise { animation: rise 0.28s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 
+/* Dialog layers, from back to front: backdrop (50), sheets and dialogs (60), command palette (70). */
 .overlay {
   position: fixed;
   inset: 0;
@@ -228,6 +246,7 @@ h1, h2, h3, .font-display {
   background: rgba(0, 0, 0, 0.62);
 }
 
+/* Panel that slides in from the right: task and job details */
 .sheet-content {
   position: fixed;
   z-index: 60;
@@ -242,6 +261,7 @@ h1, h2, h3, .font-display {
   outline: none;
 }
 
+/* Centred dialog */
 .dialog-content {
   position: fixed;
   z-index: 60;
@@ -259,6 +279,7 @@ h1, h2, h3, .font-display {
   outline: none;
 }
 
+/* Command palette (Ctrl+K). Placed near the top of the window, in front of every other dialog. */
 .palette-content {
   position: fixed;
   z-index: 70;
@@ -316,6 +337,7 @@ h1, h2, h3, .font-display {
 .md table { width: 100%; border-collapse: collapse; font-size: 0.92em; }
 .md th, .md td { border: 1px solid var(--line); padding: 0.35em 0.55em; text-align: left; }
 
+/* For people who ask for less motion, animations end almost at once. They still run, so "animation end" events fire. */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.001ms !important;

@@ -1,4 +1,9 @@
-"""Email drafting service (draft only — sending lives behind an explicit approval endpoint)."""
+"""Email drafting service (draft only — sending lives behind an explicit approval endpoint).
+
+Used by the /jobs and /emails routes and by the assistant graph. It collects facts about the application,
+lets app/agents/pipeline.py write the text (AI or rules), and saves an EmailDraft. Sending is done in
+app/integrations/gmail.py.
+"""
 from __future__ import annotations
 
 import uuid
@@ -21,10 +26,12 @@ from app.models.task import Attachment, Task
 from app.models.user import User
 from app.schemas.job import EmailDraftUpdate
 
+# Characters of resume text put in the prompt.
 RESUME_TEXT_LIMIT = 12000
 
 
 async def latest_resume(db: AsyncSession, user_id: uuid.UUID, job_id: uuid.UUID | None) -> Attachment | None:
+    """The newest resume attached to this application, or None."""
     if job_id is None:
         return None
     return (
@@ -48,6 +55,10 @@ async def build_email_facts(
     job: JobApplication | None,
     task: Task | None = None,
 ) -> dict:
+    """Everything the email writer may use.
+
+    The model gets only this data, so long texts are cut to keep the prompt a reasonable size.
+    """
     resume = await latest_resume(db, user.id, job.id) if job is not None else None
     facts: dict = {
         "sender_name": user.name,
@@ -70,6 +81,7 @@ async def build_email_facts(
         "task_notes": ((task.notes or task.description or "")[:800] or None) if task else None,
     }
     if resume and resume.extracted_text and job:
+        # The 8 resume lines that fit this job best. Lines with measured results rank higher.
         highlights = evidence(resume.extracted_text, job.role + " " + (job.job_description or ""))[:8]
         facts["resume_highlights"] = highlights
     return facts
@@ -87,6 +99,11 @@ async def generate_email_draft(
     now: datetime | None = None,
     use_ai: bool = True,
 ) -> tuple[EmailDraft, dict]:
+    """Write an email and save it as a draft.
+
+    Nothing is sent. Commits, and adds an entry to the application's history. The caller must check that `job`
+    belongs to the user. Returns the draft and details about how it was written.
+    """
     now = ensure_utc(now) or utcnow()
     assert now is not None
     if purpose not in PAYLOAD_PURPOSES:
@@ -99,6 +116,7 @@ async def generate_email_draft(
         purpose=purpose, tone=tone, instructions=instructions,
         now=now, tz_name=user.timezone or "UTC", use_ai=use_ai,
     )
+    # Use the address from the generated content, else the recruiter's saved address. It may stay empty.
     to_email = (str(content.to_email).strip() if content.to_email else None) or (job.recruiter_email if job else None)
     draft = EmailDraft(
         user_id=user.id,
@@ -128,6 +146,7 @@ async def generate_email_draft(
 
 
 async def find_job_for_message(db: AsyncSession, user_id: uuid.UUID, message: str) -> JobApplication | None:
+    """Guess which application a chat message is about, by looking for its names in the text."""
     apps = list(
         (await db.execute(select(JobApplication).where(JobApplication.user_id == user_id).order_by(JobApplication.updated_at.desc()))).scalars().all()
     )
@@ -135,6 +154,7 @@ async def find_job_for_message(db: AsyncSession, user_id: uuid.UUID, message: st
         return None
     low = (message or "").lower()
 
+    # Full names count most. Single words need 4 or more letters, so short common words do not match.
     def score(app: JobApplication) -> int:
         s = 0
         if app.company and app.company.lower() in low:
@@ -163,6 +183,7 @@ async def find_job_for_message(db: AsyncSession, user_id: uuid.UUID, message: st
 async def draft_for_message(
     db: AsyncSession, user: User, message: str, *, now: datetime | None = None, use_ai: bool = True
 ) -> tuple[EmailDraft, dict]:
+    """Draft an email from a free chat message: guess the purpose and the application, then generate."""
     purpose = _detect_email_purpose(message)
     job = await find_job_for_message(db, user.id, message)
     instructions = message.strip()[:2000]
@@ -172,6 +193,7 @@ async def draft_for_message(
 
 
 async def update_email_draft(db: AsyncSession, user: User, draft: EmailDraft, data: EmailDraftUpdate) -> EmailDraft:
+    """Save the user's edits to a draft. Commits. A sent email is a record, so it cannot be changed."""
     if draft.status == "sent":
         raise BadRequestError("Sent emails cannot be edited.", code="draft_already_sent")
     fields = data.model_fields_set

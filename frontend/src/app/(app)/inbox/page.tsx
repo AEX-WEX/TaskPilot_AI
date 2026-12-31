@@ -1,3 +1,7 @@
+/**
+ * Inbox page (/inbox): open tasks that have no due date yet.
+ * The list, search, bulk actions and view modes all live in TaskWorkspace; this page only picks the view.
+ */
 "use client";
 
 import { TaskWorkspace } from "@/components/task-workspace";

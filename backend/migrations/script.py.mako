@@ -1,3 +1,6 @@
+## Template for new migration files ("alembic revision").
+##
+## Lines that start with two hash signs are only for readers of this template; they are not copied.
 """${message}
 
 Revision ID: ${up_revision}

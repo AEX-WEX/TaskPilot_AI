@@ -1,6 +1,8 @@
 # Starts all of TaskPilot. Run it through "TaskPilot.bat" in the project root.
 # The app processes share this console, so closing the window stops them.
 # The database and Valkey keep running in Docker.
+# Steps: check the setup, start Docker, database and Valkey, update the database, start Ollama, start the four
+# app processes, open the browser, then watch for code changes until the window is closed.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $backend = Join-Path $root 'backend'
@@ -10,14 +12,17 @@ $python = Join-Path $backend '.venv\Scripts\python.exe'
 $apiPort = 8080      # must match BACKEND_URL in frontend/.env.local
 $readyUrl = "http://127.0.0.1:$apiPort/api/v1/ready"
 $appUrl = 'http://localhost:3000'
+# Every process started below. The "finally" block at the end stops them.
 $apps = @()
 
 function Write-Step($text) { Write-Host "`n> $text" -ForegroundColor Cyan }
 
+# True when the address answers with status 200 in time.
 function Test-Url($url, $timeout = 5) {
     try { (Invoke-WebRequest $url -UseBasicParsing -TimeoutSec $timeout).StatusCode -eq 200 } catch { $false }
 }
 
+# True when some program is already listening on the port.
 function Test-Port($port) {
     [bool](Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
 }
@@ -30,14 +35,18 @@ function Test-Docker {
     $p.ExitCode -eq 0
 }
 
+# Starts a process in the background with its own log files. Name, Exe, Arguments and Dir are kept so that
+# Restart-Backend can start it again.
 function Start-App($name, $exe, $arguments, $dir) {
     $p = Start-Process $exe $arguments -WorkingDirectory $dir -NoNewWindow -PassThru `
         -RedirectStandardOutput (Join-Path $logs "$name.log") `
         -RedirectStandardError (Join-Path $logs "$name.error.log")
+    # Reading the handle now keeps the exit information available after the process ends.
     $null = $p.Handle
     [pscustomobject]@{ Name = $name; Process = $p; Reported = $false; Exe = $exe; Arguments = $arguments; Dir = $dir }
 }
 
+# /T also stops child processes, and /F forces it.
 function Stop-App($app) {
     if (-not $app.Process.HasExited) {
         cmd /c "taskkill /T /F /PID $($app.Process.Id) >nul 2>&1"
@@ -45,9 +54,11 @@ function Stop-App($app) {
     }
 }
 
+# Runs a short Python command in the backend folder and waits for it. Returns true when it succeeds.
 function Invoke-Backend($arguments, $log) {
     Push-Location $backend
     try {
+        # cmd does the redirect, so that error output does not count as a PowerShell error.
         cmd /c "`"$python`" $arguments > `"$logs\$log.log`" 2>&1"
         $LASTEXITCODE -eq 0
     }
@@ -61,19 +72,24 @@ function Get-CodeState {
     ($files | ForEach-Object { "$($_.FullName)|$($_.LastWriteTimeUtc.Ticks)|$($_.Length)" }) -join "`n"
 }
 
+# Restarts the API, scheduler and worker after a code change. The frontend reloads by itself.
 function Restart-Backend($services) {
     Write-Host "`n$(Get-Date -Format HH:mm:ss) Code changed. Restarting..." -ForegroundColor Cyan
+    # Import the new code in a separate process first. If that fails, keep the old version running.
     if (-not (Invoke-Backend '-c "import app.main, app.workers.scheduler, app.workers.celery_app, app.workers.tasks"' 'reload')) {
         Write-Host 'The new code has an error, so the running version was left alone. See logs\reload.log' -ForegroundColor Red
         return
     }
+    # Stop everything before the migration, so old code never runs on a new schema.
     foreach ($app in $services) { Stop-App $app }
     if (-not (Invoke-Backend '-m alembic upgrade head' 'migrations')) {
+        # The services were stopped on purpose, so the main loop must not report them as crashed.
         foreach ($app in $services) { $app.Reported = $true }
         Write-Host 'Updating the database failed, so the backend is stopped. See logs\migrations.log' -ForegroundColor Red
         return
     }
     foreach ($app in $services) {
+        # Replace only the process: $apps and $services share these objects.
         $app.Process = (Start-App $app.Name $app.Exe $app.Arguments $app.Dir).Process
         $app.Reported = $false
     }
@@ -84,6 +100,7 @@ function Restart-Backend($services) {
     catch { Write-Host $_.Exception.Message -ForegroundColor Red }
 }
 
+# Waits until the address answers. Fails early when the process stops, or when the time is up.
 function Wait-App($app, $url, $seconds) {
     $end = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $end) {
@@ -97,12 +114,14 @@ function Wait-App($app, $url, $seconds) {
 try {
     Write-Host 'TaskPilot AI' -ForegroundColor Green
 
+    # A second start only opens the browser.
     if ((Test-Url $readyUrl) -and (Test-Url $appUrl 30)) {
         Write-Host 'TaskPilot is already running. Opening it.'
         Start-Process $appUrl
         exit 0
     }
 
+    # Stop with a clear message when the first-time setup is not complete or a port is taken.
     foreach ($file in $python, "$backend\.env", "$frontend\.env.local", "$frontend\node_modules\next\dist\bin\next") {
         if (-not (Test-Path $file)) { throw "Missing: $file`nDo the first-time setup in README.md, then try again." }
     }
@@ -129,10 +148,12 @@ try {
     cmd /c "docker compose -f `"$root\docker-compose.yml`" up -d --wait db redis 2>&1"
     if ($LASTEXITCODE -ne 0) { throw 'The database or Valkey did not start.' }
 
+    # Taken before the apps start, so a change made during startup is noticed too.
     $codeState = Get-CodeState
     Write-Step 'Database updates'
     if (-not (Invoke-Backend '-m alembic upgrade head' 'migrations')) { throw 'Updating the database failed. See logs\migrations.log' }
 
+    # Optional: a missing Ollama is not an error.
     Write-Step 'Ollama (local AI)'
     if (-not (Test-Url 'http://127.0.0.1:11434/api/version')) {
         $ollama = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama app.exe'
@@ -141,6 +162,7 @@ try {
     }
 
     Write-Step 'TaskPilot'
+    # Inherited by the processes below: write logs at once and always use UTF-8.
     $env:PYTHONUNBUFFERED = '1'
     $env:PYTHONUTF8 = '1'
     $api = Start-App 'backend' $python "-m uvicorn app.main:app --host 127.0.0.1 --port $apiPort" $backend
@@ -153,6 +175,7 @@ try {
     $apps += $worker
     $services = $api, $scheduler, $worker
     Wait-App $api $readyUrl 120
+    # The first start of the frontend is slow, because it compiles the page.
     Wait-App $web $appUrl 180
 
     Start-Process $appUrl
@@ -161,6 +184,7 @@ try {
     Write-Host 'Code changes are picked up automatically.'
     Write-Host "Logs: $logs"
 
+    # Main loop: restart after code changes and report processes that stopped. Ends when the window is closed.
     while ($true) {
         $Host.UI.RawUI.WindowTitle = 'TaskPilot AI - close to stop'   # Next.js renames the window
         Start-Sleep 3

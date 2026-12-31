@@ -1,5 +1,11 @@
 "use client";
 
+/**
+ * The task list page. Inbox, Today, Upcoming, High Priority, All, Finished, Archived and the category pages all use it,
+ * each with its own `apiView`. It has search, filters, sorting, three view modes (list, board, calendar),
+ * drag-and-drop order and bulk actions. The server does the filtering and sorting.
+ */
+
 import * as React from "react";
 import {
   DndContext,
@@ -48,6 +54,7 @@ import { SortableTaskRow, TaskRow } from "@/components/task-row";
 import { MonthCalendar } from "@/components/month-calendar";
 import { useUI, type ViewMode } from "@/stores/ui";
 
+// The order the backend uses for each view when no sort is chosen. Needed here to know if the list is in manual order.
 const DEFAULT_SORT: Record<string, string> = {
   today: "due",
   upcoming: "due",
@@ -56,6 +63,7 @@ const DEFAULT_SORT: Record<string, string> = {
   archived: "manual",
 };
 
+// Text for a view without tasks, by `viewKey`. Unknown keys use the text of "all".
 const EMPTY_COPY: Record<string, { icon: React.ReactNode; title: string; description: string }> = {
   inbox: {
     icon: <Inbox className="h-5 w-5" />,
@@ -109,6 +117,7 @@ export interface TaskWorkspaceProps {
   hideViewSwitch?: boolean;
 }
 
+/** The whole page content for one task view. */
 export function TaskWorkspace({
   viewKey,
   apiView,
@@ -119,14 +128,17 @@ export function TaskWorkspace({
   defaultMode = "list",
   hideViewSwitch = false,
 }: TaskWorkspaceProps) {
+  // `searchInput` is the text as typed. `search` follows it a moment later and is what goes to the server.
   const [searchInput, setSearchInput] = React.useState("");
   const [search, setSearch] = React.useState("");
   const [priorities, setPriorities] = React.useState<number[]>([]);
   const [sort, setSort] = React.useState("");
   const [category, setCategory] = React.useState("");
   const [confirmBulkDelete, setConfirmBulkDelete] = React.useState(false);
+  // Task ids in the order the user just dropped them, shown until the server's list arrives. null = use the server's order.
   const [localOrder, setLocalOrder] = React.useState<string[] | null>(null);
 
+  // The chosen view mode is remembered per view, for as long as the app stays open.
   const storedMode = useUI((s) => s.viewModes[viewKey]);
   const setViewMode = useUI((s) => s.setViewMode);
   const setQuickAddOpen = useUI((s) => s.setQuickAddOpen);
@@ -136,6 +148,7 @@ export function TaskWorkspace({
   const categories = useCategories();
   const refresh = useRefreshTasks();
 
+  // Wait 220 ms after the last key before searching.
   React.useEffect(() => {
     const t = window.setTimeout(() => setSearch(searchInput.trim()), 220);
     return () => window.clearTimeout(t);
@@ -148,11 +161,13 @@ export function TaskWorkspace({
     category: categorySlug || category || undefined,
     sort: sort || undefined,
     status,
+    // The highest limit the API allows.
     limit: 500,
   });
 
   const items = query.data?.items ?? [];
   const effectiveSort = sort || DEFAULT_SORT[apiView] || "manual";
+  // Dragging only makes sense when the list shows the user's own order.
   const canReorder = effectiveSort === "manual" && !search;
 
   // Reset transient state when the underlying set changes identity (view switch, refetch after reorder).
@@ -165,6 +180,7 @@ export function TaskWorkspace({
   const ordered = React.useMemo(() => {
     if (!localOrder) return items;
     const idx = new Map(localOrder.map((id, i) => [id, i]));
+    // Tasks that are not in the local order go to the end.
     return [...items].sort((a, b) => (idx.get(a.id) ?? 1e9) - (idx.get(b.id) ?? 1e9));
   }, [items, localOrder]);
 
@@ -173,6 +189,7 @@ export function TaskWorkspace({
     (mode === "board" ? [...ordered].sort((a, b) => a.priority - b.priority) : mode === "calendar" ? [] : ordered).map((t) => t.id),
   );
 
+  // The pointer must move 6 px before a drag starts, so a normal click still works. The keyboard can reorder too.
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -181,6 +198,7 @@ export function TaskWorkspace({
   const isFinished = apiView === "finished";
   const isArchived = apiView === "archived";
 
+  /** Saves the new order. The list changes at once and goes back if the request fails. */
   async function onDragEnd(event: DragEndEvent) {
     const { active, over } = event;
     if (!over || active.id === over.id) return;
@@ -198,12 +216,14 @@ export function TaskWorkspace({
     }
   }
 
+  // After a bulk action: drop the selection and load the tasks again.
   const bulk = useBulkMutation(viewKey, () => {
     selection.clear();
     setLocalOrder(null);
     refresh();
   });
 
+  /** Runs one action on all selected tasks. `extra` carries values such as the new priority. */
   function runBulk(action: string, extra: Record<string, unknown> = {}) {
     const ids = selection.ids;
     if (!ids.length) return;
@@ -498,6 +518,7 @@ export function TaskWorkspace({
   );
 }
 
+/** Sends a bulk action to the API and shows the result. Deleting goes to the trash and offers "Undo". */
 function useBulkMutation(viewKey: string, onDone: () => void) {
   const [pending, setPending] = React.useState(false);
   const trashed = useTrashedToast();

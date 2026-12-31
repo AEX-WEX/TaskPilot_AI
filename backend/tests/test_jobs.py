@@ -1,4 +1,9 @@
-"""Job application pipeline, JD parsing, resumes, grounded drafts and the send-approval boundary."""
+"""Job application pipeline, JD parsing, resumes, grounded drafts and the send-approval boundary.
+
+Main rule: an email leaves only after ``confirm=true``, and a sent draft can never be changed or resent.
+Gmail is faked at the HTTP client, so the real message is built but nothing is sent. The document tests
+cover the resume and cover letter library and the copies made for each application.
+"""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -7,6 +12,7 @@ from tests.conftest import _make_client, signup
 
 API = "/api/v1"
 
+# A job description with a clear value for each field the rule parser looks for.
 JD_TEXT = """Job Title: Senior AI Engineer
 Company: Acme Robotics
 Location: Remote (EU)
@@ -20,6 +26,7 @@ Strong communication and leadership skills are valued.
 
 
 async def _job(client, **overrides):
+    """Create an application (Acme Robotics by default) and return it."""
     payload = {
         "company": "Acme Robotics",
         "role": "AI Engineer",
@@ -332,6 +339,7 @@ async def test_sending_requires_explicit_confirmation_and_gmail(client, user, mo
     assert (await client.delete(f"{API}/integrations/gmail")).status_code == 204
 
     # 3. Gmail configured on the server but account not connected -> gmail_not_connected.
+    # Only the configuration check is patched; there are still no real Google credentials.
     from app.integrations import gmail as gmail_module
 
     monkeypatch.setattr(gmail_module, "is_configured", lambda: True)
@@ -405,6 +413,8 @@ async def test_sending_requires_explicit_confirmation_and_gmail(client, user, mo
     linked = (await client.post(f"{API}/emails/generate", json={"task_id": task["id"], "job_application_id": job["id"], "purpose": "follow_up"})).json()
     assert (await client.get(f"{API}/jobs/{job['id']}")).json()["linked_tasks_count"] == 1
 
+    # Save an edited cover letter as a new PDF. The text is long enough for several pages and has a "&",
+    # which must be escaped when the PDF is written.
     letter = await client.post(f"{API}/jobs/{job['id']}/attachments?kind=cover_letter",
                                files={"file": ("letter.txt", b"Dear recruiter", "text/plain")})
     original_id = letter.json()["id"]
@@ -415,6 +425,7 @@ async def test_sending_requires_explicit_confirmation_and_gmail(client, user, mo
     assert result.status_code == 201, result.text
     letter_id = result.json()["id"]
     assert (await client.get(f"{API}/jobs/documents/{letter_id}/text")).json()["text"] == edited
+    # Editing creates a new file; the uploaded one stays as it was.
     assert (await client.get(f"{API}/tasks/attachments/{original_id}/download")).content == b"Dear recruiter"
     pdf_bytes = (await client.get(f"{API}/tasks/attachments/{letter_id}/download")).content
     from io import BytesIO
@@ -433,6 +444,7 @@ async def test_sending_requires_explicit_confirmation_and_gmail(client, user, mo
     req = sent_requests[0]
     assert req["url"].endswith("/gmail/v1/users/me/messages/send")
     assert req["headers"]["Authorization"] == "Bearer fake-access-token"
+    # Decode the message handed to Gmail and check the attached file byte for byte.
     import base64
     from email import policy
     from email.parser import BytesParser
@@ -496,6 +508,7 @@ async def test_follow_up_and_interview_reminders_are_created_and_delivered(clien
         second = await run_scheduler_tick(db, now=later)
         assert second["delivered"] == 0, "reminders must be idempotent across ticks"
 
+    # "At least" because the same tick may also create daily or weekly summaries.
     notes = (await client.get(f"{API}/notifications")).json()
     assert notes["unread_count"] >= 2
     kinds = {n["kind"] for n in notes["items"]}
@@ -518,6 +531,7 @@ async def test_follow_up_and_interview_reminders_are_created_and_delivered(clien
     _ = soon
 
 
+# Two uploads with the same file name are both kept, and only on their own application.
 async def test_application_documents_keep_versions_and_belong_to_one_job(client, user):
     original = "  Engineer role\n\n    Apply by Friday.  "
     job = await _job(client, job_description=original)
@@ -549,21 +563,26 @@ async def test_library_defaults_edits_and_application_copies(client, user):
     first = await upload("resume", "general.txt")
     second = await upload("resume", "technical.txt")
     letter = await upload("cover_letter", "intro.txt")
+    # The first upload of each kind is the default until the user chooses another.
     assert (await client.get(library)).json()["defaults"] == {"resume": first, "cover_letter": letter}
     assert (await client.put(f"{library}/{second}/default")).status_code == 204
     version = (await client.post(f"{library}/{letter}/versions", json={"name": "Tailored letter", "text": "Dear team,\nMy new letter."})).json()
     assert version["filename"] == "Tailored letter.docx"
     assert (await client.get(f"{library}/{version['id']}/text")).json()["text"] == "Dear team,\nMy new letter."
     await client.put(f"{library}/{version['id']}/default")
+    # A new application gets its own copies of the defaults.
     job = await _job(client)
     files = (await client.get(f"{API}/jobs/{job['id']}/attachments")).json()
     assert {f["filename"] for f in files} == {"technical.txt", "Tailored letter.docx"}
     assert job["resume"]["id"] != second
+    # So deleting the library file does not break the application.
     await client.delete(f"{API}/tasks/attachments/{second}")
     assert (await client.get(f"{API}/tasks/attachments/{job['resume']['id']}/download")).content == b"Original text"
+    # An explicit choice wins over the defaults; None means no resume.
     another = await _job(client, document_selection={"resume": None, "cover_letter": letter})
     files = (await client.get(f"{API}/jobs/{another['id']}/attachments")).json()
     assert [f["filename"] for f in files] == ["intro.txt"]
+    # Another user can neither read the document nor attach it to an application.
     async with _make_client() as foreign:
         await signup(foreign, email="document-owner@example.com")
         assert (await foreign.get(f"{library}/{letter}/text")).status_code == 404
@@ -574,6 +593,8 @@ async def test_library_defaults_edits_and_application_copies(client, user):
         assert (await foreign.get(f"{API}/jobs")).json()["total"] == 0
 
 
+# Checks the rule-made application email: the most relevant measured result comes first, numbers that are
+# not in the resume are refused, and **bold** becomes HTML with user text escaped.
 def test_application_metrics_and_gmail_formatting():
     import base64
     from email import policy

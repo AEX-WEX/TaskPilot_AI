@@ -1,5 +1,10 @@
 "use client";
 
+/**
+ * List of past conversations. Used by the docked chat panel and the /assistant page.
+ * Clicking a row shows that conversation. A row can also be deleted, after a confirmation.
+ */
+
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
@@ -11,19 +16,24 @@ import { ErrorState, Skeleton } from "@/components/ui";
 import { ConfirmDialog } from "@/components/ui/overlays";
 import { useChatStore } from "@/stores/chat";
 
+/** `onPick` runs after a conversation is chosen; the docked panel uses it to leave the history view. */
 export function ConversationList({ onPick }: { onPick?: () => void }) {
   const qc = useQueryClient();
   const conversations = useConversations();
   const activeId = useChatStore((s) => s.activeId);
+  // Conversation that is waiting for a reply. It can't be deleted until the reply arrives.
   const busyId = useChatStore((s) => s.sending?.conversationId);
   const show = useChatStore((s) => s.show);
+  // Id of the conversation waiting for the "Delete?" answer.
   const [confirmDelete, setConfirmDelete] = React.useState<string | null>(null);
   const [deleting, setDeleting] = React.useState(false);
 
+  /** Deletes a conversation for good. If it is the one on screen, the chat goes back to a new, empty one. */
   async function remove(id: string) {
     setDeleting(true);
     try {
       await api.del(`/assistant/conversations/${id}`);
+      // Read the store now, not at render time: the user may have switched conversation while the request ran.
       if (useChatStore.getState().activeId === id) show(null);
       qc.removeQueries({ queryKey: ["conversation", id] });
       await qc.invalidateQueries({ queryKey: ["conversations"] });
@@ -90,6 +100,7 @@ export function ConversationList({ onPick }: { onPick?: () => void }) {
           })}
         </ul>
       )}
+      {/* Delete confirmation */}
       <ConfirmDialog
         open={!!confirmDelete}
         onOpenChange={(open) => {

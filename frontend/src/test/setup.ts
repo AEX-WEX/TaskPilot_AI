@@ -1,3 +1,6 @@
+// Runs before every test file (see setupFiles in vitest.config.mts): adds the DOM matchers, cleans up after
+// each test and fills in browser APIs that the test environment does not have.
+
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach } from "vitest";

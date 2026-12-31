@@ -1,4 +1,8 @@
-"""Daily tasks: they remind every day, survive missed days and count a streak."""
+"""Daily tasks: they remind every day, survive missed days and count a streak.
+
+Most tests pass their own ``now`` to the services, so days go by without waiting. Times are in India time,
+not UTC, because a "day" must be the user's day and not the server's.
+"""
 from __future__ import annotations
 
 import uuid
@@ -28,6 +32,7 @@ def ist(day: int, hour: int, minute: int = 0) -> datetime:
 
 
 async def _daily(client, title="Learn DSA", due=None, recurrence=DAILY) -> uuid.UUID:
+    """Create a repeating task due at 8 pm on 1 January and move its owner to India time. Returns the id."""
     body = {"title": title, "recurrence": recurrence, "due_at": (due or ist(1, 20)).isoformat()}
     res = await client.post(f"{API}/tasks", json=body)
     assert res.status_code == 201, res.text
@@ -39,6 +44,7 @@ async def _daily(client, title="Learn DSA", due=None, recurrence=DAILY) -> uuid.
 
 
 async def _open(db, title="Learn DSA") -> list[Task]:
+    """Open occurrences with this title, read again from the database."""
     stmt = select(Task).where(Task.title == title, Task.status == "active", Task.parent_id.is_(None))
     return list((await db.execute(stmt.execution_options(populate_existing=True))).scalars().unique().all())
 
@@ -52,11 +58,13 @@ async def _do(db, now: datetime, title="Learn DSA") -> dict:
 
 
 async def _current(db, now: datetime, title="Learn DSA") -> dict:
+    """The streak shown on the open occurrence at ``now``."""
     [task] = await _open(db, title)
     return (await task_service.serialize_task(db, task.user_id, task, now=now)).streak
 
 
 async def _notes(db) -> list[tuple[str, str]]:
+    """Title and text of the "Learn DSA" notifications, oldest first."""
     rows = (await db.execute(select(Notification).where(Notification.entity_type == "task").order_by(Notification.created_at))).scalars().all()
     return [(n.title, n.body) for n in rows if "Learn DSA" in n.title]
 
@@ -80,6 +88,7 @@ async def test_streak_grows_daily_and_ends_on_a_missed_day(client, user):
 async def test_finishing_several_days_at_once_counts_once(client, user):
     await _daily(client, "Streak B")
     async with SessionLocal() as db:
+        # Each completion opens the next day's task, so all four are finished on the same day.
         for _ in range(4):
             streak = await _do(db, ist(1, 12), "Streak B")
         assert streak["current"] == 1
@@ -110,6 +119,7 @@ async def test_reminds_every_day_even_after_missed_ones(client, user):
         await run_scheduler_tick(db, now=ist(1, 19, 30))
         assert await _notes(db) == []  # not an hour early: it is a time to do it, not a deadline
         for day in (1, 2, 3):
+            # Each day: just after midnight, at the due time, again a minute later, and two hours later.
             for hour, minute in ((0, 5), (20, 1), (20, 2), (22, 1)):
                 await run_scheduler_tick(db, now=ist(day, hour, minute))
         titles = [t for t, _ in await _notes(db)]
@@ -142,6 +152,7 @@ def test_schedule_uses_the_users_own_weekdays_and_clock():
     assert recurring.compute_next_occurrence(due, DAILY, due, "America/New_York").astimezone(ny).hour == 20
 
 
+# A weekly task may be done some days late; leaving out a whole week ends the streak.
 def test_weekly_streak_allows_late_but_not_skipped():
     weekly = {"freq": "weekly", "interval": 1}
     one = recurring.streak_after(None, weekly, ist(1, 9), ist(3, 9), IST)
@@ -150,6 +161,7 @@ def test_weekly_streak_allows_late_but_not_skipped():
     assert recurring.streak_after(two, weekly, ist(22, 9), ist(22, 9), IST)["count"] == 1
 
 
+# Common ways to write it, including the misspelling "everday".
 @pytest.mark.parametrize("text", [
     "Learn DSA every day at 8pm", "remind me to learn DSA everyday at 8 pm", "learn DSA everday at 8pm", "remind me every day to learn DSA at 8pm",
 ])
@@ -171,5 +183,6 @@ async def test_streak_survives_export_and_import(client, user):
     assert res.status_code == 200, res.text
     items = (await client.get(f"{API}/tasks", params={"view": "all"})).json()["items"]
     assert [t["streak"]["current"] for t in items if t["title"] == "Guitar" and t["status"] == "active"] == [1]
+    # Imported streaks are not trusted: a too small best is corrected and broken data is dropped.
     assert recurring.clean_streak_state({"count": 3, "best": 1, "last_due": "2031-01-01", "last_done": "2031-01-01"})["best"] == 3
     assert recurring.clean_streak_state({"count": "x"}) is None and recurring.clean_streak_state([1]) is None

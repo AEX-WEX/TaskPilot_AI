@@ -1,3 +1,9 @@
+"""Tasks (/tasks): lists, create and edit, status changes, subtasks, dependencies and attachments.
+
+Thin routes over ``app.services.tasks``. ``get_task_or_404`` checks that the task belongs to the user
+and is not in the trash. Most routes return the full task, so the UI can update without a second
+request.
+"""
 from __future__ import annotations
 
 import uuid
@@ -24,20 +30,24 @@ from app.services import tasks as task_service
 router = APIRouter(prefix="/tasks", tags=["tasks"])
 
 
+# Adds the value that the "priority", "category" and "due" bulk actions need.
 class BulkIn(TaskBulkIn):
     priority: int | None = None
     category_id: uuid.UUID | None = None
     due_at: datetime | None = None
 
 
+# Makes priority required. The route reads only this field and ignores the others.
 class PriorityIn(TaskUpdate):
     priority: int
 
 
 # ---------------------------------------------------------------------------
+# Paths like /bulk must be declared before /{task_id}, or FastAPI would read them as a task id.
 # Static paths first
 # ---------------------------------------------------------------------------
 
+# view picks the page (inbox, today, upcoming, ...); the other filters narrow it further.
 @router.get("", response_model=TaskListOut)
 async def list_tasks(
     view: str = Query("all"),
@@ -60,20 +70,28 @@ async def list_tasks(
 
 
 async def _summarize(db: AsyncSession, user: User, task: Task) -> Task:
+    # Prefer the stored original, so a second run does not summarise the summary.
+    """Replace a pasted text in the description with a short AI summary, and keep the text itself in
+    ``ai_meta``. Commits. Raises ProviderChainError when no model can answer.
+    """
     text = (task.ai_meta or {}).get("original_text") or task.description
     if not (text or "").strip():
         raise BadRequestError("There is no text to summarise.")
     description, link = await pipeline.summarize_post(db, user, task.title, text)
     changes = {"description": description or text}
+    # Never replace a link that is already set.
     if link and not task.link:
         changes["link"] = link
+    # Assign a new dict: SQLAlchemy does not notice changes made inside a JSON value.
     if not (task.ai_meta or {}).get("original_text"):
         task.ai_meta = {**(task.ai_meta or {}), "original_text": text}
     return await task_service.update_task(db, user, task, TaskUpdate(**changes))
 
 
+# Creates a task. When the description is a long pasted text, it is summarised by the AI model as well.
 @router.post("", response_model=TaskOut, status_code=201)
 async def create_task(data: TaskCreate, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    # Saved first, so the task is kept even if the summary fails.
     task = await task_service.create_task(db, user, data)
     if pipeline.looks_like_pasted_post(data.description or ""):
         try:
@@ -83,12 +101,14 @@ async def create_task(data: TaskCreate, user: User = Depends(get_current_user), 
     return await task_service.serialize_task(db, user.id, task)
 
 
+# Saves a manual order after drag and drop. Unknown ids are skipped.
 @router.post("/reorder")
 async def reorder_tasks(data: TaskReorderIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     updated = await task_service.reorder_tasks(db, user, data.ids)
     return {"updated": updated}
 
 
+# Applies one action to many tasks. The timezone decides what "today" and "tomorrow" mean.
 @router.post("/bulk")
 async def bulk_tasks(data: BulkIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     affected = await task_service.bulk_action(
@@ -97,12 +117,15 @@ async def bulk_tasks(data: BulkIn, user: User = Depends(get_current_user), db: A
     return {"affected": affected, "action": data.action}
 
 
+# Moves all finished tasks to the trash.
 @router.post("/clear-completed")
 async def clear_completed(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     deleted = await task_service.clear_completed(db, user)
     return {"deleted": deleted}
 
 
+# Sends the file after checking that it belongs to the user. Always as a download, so an uploaded file is
+# never opened as a page of this site.
 @router.get("/attachments/{attachment_id}/download")
 async def download_attachment(attachment_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     att = await attachment_service.get_attachment_or_404(db, user, attachment_id)
@@ -111,16 +134,19 @@ async def download_attachment(attachment_id: uuid.UUID, user: User = Depends(get
         path,
         media_type=att.content_type or "application/octet-stream",
         filename=att.filename,
+        # filename* with percent-encoding keeps names with non-English letters correct.
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(att.filename)}"},
     )
 
 
+# Deletes the database row and the file on disk. This cannot be undone.
 @router.delete("/attachments/{attachment_id}", status_code=204)
 async def delete_attachment(attachment_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     att = await attachment_service.get_attachment_or_404(db, user, attachment_id)
     await attachment_service.delete_attachment(db, user, att)
 
 
+# Latest history entries over all tasks. task_title is a stored copy, so it also works for deleted tasks.
 @router.get("/activity/recent")
 async def recent_activity(limit: int = Query(40, ge=1, le=200), user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     rows = list(
@@ -142,12 +168,15 @@ async def recent_activity(limit: int = Query(40, ge=1, le=200), user: User = Dep
 # Per-task paths
 # ---------------------------------------------------------------------------
 
+# One task with its history (include_activity).
 @router.get("/{task_id}", response_model=TaskOut)
 async def get_task(task_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     task = await task_service.get_task_or_404(db, user, task_id)
     return await task_service.serialize_task(db, user.id, task, include_activity=True)
 
 
+# Changes only the fields that were sent. Setting a priority or category here marks it as the user's choice,
+# so the automatic rules no longer change it.
 @router.patch("/{task_id}", response_model=TaskOut)
 async def update_task(task_id: uuid.UUID, data: TaskUpdate, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     task = await task_service.get_task_or_404(db, user, task_id)
@@ -155,12 +184,14 @@ async def update_task(task_id: uuid.UUID, data: TaskUpdate, user: User = Depends
     return await task_service.serialize_task(db, user.id, task, include_activity=True)
 
 
+# Moves the task and its subtasks to the trash.
 @router.delete("/{task_id}", status_code=204)
 async def delete_task(task_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     task = await task_service.get_task_or_404(db, user, task_id)
     await task_service.delete_task(db, user, task)
 
 
+# For a repeating task this also creates the next occurrence.
 @router.post("/{task_id}/complete", response_model=TaskOut)
 async def complete_task(task_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     task = await task_service.get_task_or_404(db, user, task_id)
@@ -168,6 +199,7 @@ async def complete_task(task_id: uuid.UUID, user: User = Depends(get_current_use
     return await task_service.serialize_task(db, user.id, task, include_activity=True)
 
 
+# Reopens a completed task. To bring a task back from the trash, see routes/trash.py.
 @router.post("/{task_id}/restore", response_model=TaskOut)
 async def restore_task(task_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     task = await task_service.get_task_or_404(db, user, task_id)
@@ -196,6 +228,7 @@ async def duplicate_task(task_id: uuid.UUID, user: User = Depends(get_current_us
     return await task_service.serialize_task(db, user.id, clone)
 
 
+# Sets the priority by hand. It then stays fixed until the override is removed.
 @router.post("/{task_id}/priority-override", response_model=TaskOut)
 async def override_priority(task_id: uuid.UUID, data: PriorityIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     task = await task_service.get_task_or_404(db, user, task_id)
@@ -203,6 +236,7 @@ async def override_priority(task_id: uuid.UUID, data: PriorityIn, user: User = D
     return await task_service.serialize_task(db, user.id, task, include_activity=True)
 
 
+# Removes the manual priority and calculates it again.
 @router.delete("/{task_id}/priority-override", response_model=TaskOut)
 async def reset_priority(task_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     task = await task_service.get_task_or_404(db, user, task_id)
@@ -221,6 +255,7 @@ async def summarize_task(task_id: uuid.UUID, user: User = Depends(get_current_us
     return await task_service.serialize_task(db, user.id, task, include_activity=True)
 
 
+# Uses the deadline that TaskPilot suggested. A suggestion never changes the due date by itself.
 @router.post("/{task_id}/suggested-due/accept", response_model=TaskOut)
 async def accept_suggested_due(task_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     task = await task_service.get_task_or_404(db, user, task_id)
@@ -235,6 +270,7 @@ async def dismiss_suggested_due(task_id: uuid.UUID, user: User = Depends(get_cur
     return await task_service.serialize_task(db, user.id, task, include_activity=True)
 
 
+# Replaces the full list of tasks that must be done first. Circular chains are refused with 409.
 @router.put("/{task_id}/dependencies", response_model=TaskOut)
 async def set_dependencies(task_id: uuid.UUID, body: dict, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     task = await task_service.get_task_or_404(db, user, task_id)
@@ -247,6 +283,7 @@ async def set_dependencies(task_id: uuid.UUID, body: dict, user: User = Depends(
     return await task_service.serialize_task(db, user.id, task, include_activity=True)
 
 
+# The parent comes from the URL and replaces any parent_id in the body. Only one level is allowed.
 @router.post("/{task_id}/subtasks", response_model=TaskOut, status_code=201)
 async def add_subtask(task_id: uuid.UUID, data: TaskCreate, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     parent = await task_service.get_task_or_404(db, user, task_id)
@@ -262,6 +299,7 @@ async def upload_task_attachment(
     task = await task_service.get_task_or_404(db, user, task_id)
     att = await attachment_service.save_upload(db, user, file, kind="task", task_id=task.id)
     await task_service.log_activity(db, user.id, task.id, task.title, "attachment_added", f"Attachment added: {att.filename}")
+    # save_upload has already committed the file; this saves the history entry.
     await db.commit()
     return att
 

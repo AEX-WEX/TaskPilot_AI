@@ -1,10 +1,15 @@
 "use client";
 
+/**
+ * Trash: deleted tasks and job applications can be restored until they expire.
+ * Used by the trash page and by the task and job screens, which offer Undo after a delete.
+ */
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api, errorMessage } from "@/lib/api";
 import { useRefreshTasks } from "@/lib/hooks";
 
+/** One row on the trash page. After `expires_at` the item is deleted for good. */
 export interface TrashItem {
   kind: "task" | "job";
   id: string;
@@ -26,7 +31,7 @@ export function useTrash() {
   });
 }
 
-/** Returns a function that says something moved to the trash and offers to undo it. */
+/** Returns a function that says something moved to the trash and offers to undo it for ten seconds. */
 export function useTrashedToast() {
   const refresh = useRefreshTasks();
   return (message: string, ids: TrashIds) =>

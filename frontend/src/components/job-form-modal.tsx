@@ -1,5 +1,11 @@
 "use client";
 
+/**
+ * "Add a job application" dialog. The user can paste a job description and let the AI fill in the fields, or type them.
+ * Nothing is saved until the form is submitted.
+ * No page imports this component at the moment; the jobs page has its own dialog (AddJobDialog in app/(app)/jobs/page.tsx).
+ */
+
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
@@ -13,6 +19,7 @@ import { cn, fromDateTimeLocal } from "@/lib/utils";
 import { Button, Field, Input, Select, Textarea } from "@/components/ui";
 import { Modal } from "@/components/ui/overlays";
 
+/** A date some days from now at 09:00 local time, in the format of a datetime-local input. */
 function addDaysLocal(days: number): string {
   const d = new Date();
   d.setDate(d.getDate() + days);
@@ -24,6 +31,7 @@ function nowLocal(): string {
   return format(new Date(), "yyyy-MM-dd'T'HH:mm");
 }
 
+/** The dialog. `onCreated` gets the new job; closing the dialog is up to the parent. */
 export function JobFormModal({
   open,
   onOpenChange,
@@ -35,6 +43,7 @@ export function JobFormModal({
 }) {
   const qc = useQueryClient();
   const refresh = useRefreshTasks();
+  // Pasted job description and what was read from it. `parsedWith` names the parser and is null if none ran.
   const [jd, setJd] = React.useState("");
   const [parsing, setParsing] = React.useState(false);
   const [parsedWith, setParsedWith] = React.useState<string | null>(null);
@@ -77,6 +86,10 @@ export function JobFormModal({
     }
   }, [open]);
 
+  /**
+   * Sends the pasted text to the backend, which reads out the company, role, contact and so on (AI model or built-in rules).
+   * Only values that were found replace what is in the form.
+   */
   async function parseJd() {
     const text = jd.trim();
     if (text.length < 20) {
@@ -91,12 +104,14 @@ export function JobFormModal({
       if (res.location) setLocation(res.location);
       if (res.application_link) setLink(res.application_link);
       if (res.recruiter_name) setRecruiterName(res.recruiter_name);
+      // An address copied from a sentence can end with punctuation.
       if (res.recruiter_email) setRecruiterEmail(res.recruiter_email.replace(/[.,;]+$/, ""));
       const followDays = res.suggested_follow_up_days ?? 7;
       setFollowUpAt(addDaysLocal(followDays));
       const noteParts: string[] = [];
       if (res.summary) noteParts.push(res.summary);
       if (res.notes && res.notes !== res.summary) noteParts.push(res.notes);
+      // Never replace notes the user already wrote.
       if (noteParts.length) setNotes((prev) => (prev.trim() ? prev : noteParts.join("\n\n")));
       setSkills(res.skills ?? []);
       setParsedWith(res.provider === "rules" ? "built-in parser" : `${res.provider} AI`);
@@ -108,6 +123,7 @@ export function JobFormModal({
     }
   }
 
+  /** Checks the required fields and creates the application. */
   async function submit(e?: React.FormEvent) {
     e?.preventDefault();
     const errs: typeof errors = {};
@@ -123,6 +139,7 @@ export function JobFormModal({
       stage,
       source: parsedWith ? "jd_parse" : "manual",
     };
+    // Send only filled-in fields. Dates are converted from local time to UTC.
     if (location.trim()) payload.location = location.trim();
     if (link.trim()) payload.application_link = link.trim();
     if (recruiterName.trim()) payload.recruiter_name = recruiterName.trim();
@@ -171,6 +188,7 @@ export function JobFormModal({
       }
     >
       <form onSubmit={(e) => void submit(e)} className="space-y-4">
+        {/* Job description and "Parse with AI" */}
         <div className="rounded-2xl border border-line bg-surface-2/40 p-3">
           <div className="mb-1.5 flex items-center justify-between gap-2">
             <span className="text-[12.5px] font-semibold text-ink">Job description</span>
@@ -194,6 +212,7 @@ export function JobFormModal({
             className="min-h-[92px] resize-y bg-surface text-[13px]"
             aria-label="Job description text"
           />
+          {/* Skills found in the text, or a hint */}
           {skills.length ? (
             <div className="mt-2 flex flex-wrap gap-1">
               {skills.slice(0, 12).map((s) => (
@@ -209,6 +228,7 @@ export function JobFormModal({
           )}
         </div>
 
+        {/* Form fields */}
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Company" htmlFor="job-company">
             <Input id="job-company" value={company} onChange={(e) => setCompany(e.target.value)} maxLength={200} placeholder="e.g. Acme Robotics" className={cn(errors.company && "border-danger/60")} />

@@ -1,3 +1,7 @@
+/**
+ * Categories page (/categories): cards with task counts, plus create, edit and delete.
+ * Keywords matter: the backend uses them to put new tasks in the right category.
+ */
 "use client";
 
 import * as React from "react";
@@ -13,8 +17,10 @@ import { Button, EmptyState, ErrorState, Field, Input, Skeleton, Textarea } from
 import { ConfirmDialog, Menu, Modal } from "@/components/ui/overlays";
 import { PageHeader } from "@/components/page-header";
 
+// Ready-made colours in the edit dialog. The first one is the default.
 const SWATCHES = ["#D9482B", "#1F4D3F", "#A66A12", "#3B5B8C", "#7A4B8F", "#2E7D7A", "#B0527A", "#6B6F3A", "#7C7569", "#1A1917"];
 
+// State of the edit dialog. No id means a new category. Keywords are one comma-separated string while editing.
 interface FormState {
   id?: string;
   name: string;
@@ -28,6 +34,7 @@ const EMPTY_FORM: FormState = { name: "", description: "", color: SWATCHES[0], k
 export default function CategoriesPage() {
   const qc = useQueryClient();
   const categories = useCategories();
+  // null = dialog closed. The delete question works the same way with toDelete.
   const [form, setForm] = React.useState<FormState | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [toDelete, setToDelete] = React.useState<Category | null>(null);
@@ -35,6 +42,7 @@ export default function CategoriesPage() {
 
   const items = categories.data ?? [];
 
+  /** Reloads everything that shows a category name, colour or count. */
   async function refresh() {
     await Promise.all([
       qc.invalidateQueries({ queryKey: ["categories"] }),
@@ -43,6 +51,7 @@ export default function CategoriesPage() {
     ]);
   }
 
+  /** Creates or updates the category, depending on whether the form has an id. */
   async function save() {
     if (!form) return;
     const name = form.name.trim();
@@ -50,6 +59,7 @@ export default function CategoriesPage() {
       toast.error("Give the category a name.");
       return;
     }
+    // Clean up the typed list: lower case, no empty parts, at most 40 keywords.
     const keywords = form.keywords
       .split(",")
       .map((k) => k.trim().toLowerCase())
@@ -73,6 +83,7 @@ export default function CategoriesPage() {
     }
   }
 
+  /** Deletes the category. The backend moves its tasks to "Other", so no task is lost. */
   async function remove() {
     if (!toDelete) return;
     setDeleting(true);
@@ -115,6 +126,7 @@ export default function CategoriesPage() {
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {items.map((c) => {
             const total = c.total_count ?? 0;
+            // The API sends a fraction between 0 and 1.
             const pct = Math.round((c.completion_rate ?? 0) * 100);
             return (
               <article key={c.id} className="card group relative flex flex-col overflow-hidden p-4 transition-shadow hover:shadow-[var(--shadow-card)]">
@@ -134,6 +146,7 @@ export default function CategoriesPage() {
                       </div>
                     </div>
                   </div>
+                  {/* Card menu: open, edit, delete */}
                   <Menu
                     trigger={
                       <button
@@ -171,6 +184,7 @@ export default function CategoriesPage() {
 
                 {c.description ? <p className="mt-2.5 line-clamp-2 text-[13px] leading-snug text-ink-2">{c.description}</p> : null}
 
+                {/* First five keywords, then a count of the rest */}
                 {(c.keywords ?? []).length > 0 ? (
                   <div className="mt-2.5 flex flex-wrap gap-1">
                     {(c.keywords ?? []).slice(0, 5).map((k) => (
@@ -182,6 +196,7 @@ export default function CategoriesPage() {
                   </div>
                 ) : null}
 
+                {/* Task counts and progress bar */}
                 <div className="mt-auto grid grid-cols-4 gap-2 border-t border-line pt-3.5 text-center">
                   <div>
                     <div className="mono text-[15px] font-semibold text-ink">{c.active_count ?? 0}</div>
@@ -274,6 +289,7 @@ export default function CategoriesPage() {
         ) : null}
       </Modal>
 
+      {/* Delete question. Built-in categories can be deleted too, but get a stronger warning. */}
       <ConfirmDialog
         open={!!toDelete}
         onOpenChange={(open) => {

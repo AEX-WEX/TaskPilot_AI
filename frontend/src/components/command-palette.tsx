@@ -1,5 +1,11 @@
 "use client";
 
+/**
+ * Command palette (Ctrl/Cmd + K), mounted once by the app shell.
+ * Finds tasks through the API, and runs actions, chat questions and page jumps from fixed lists.
+ * cmdk matches the typed text against each item's `value`, so extra search words go there.
+ */
+
 import * as React from "react";
 import { Command } from "cmdk";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -32,6 +38,7 @@ import { useTasks } from "@/lib/hooks";
 import { priorityMeta } from "@/lib/utils";
 import { useUI } from "@/stores/ui";
 
+// Pages offered under "Go to". `keywords` are extra words that also find the page.
 const NAV = [
   { label: "Today's Runway", href: "/dashboard", icon: Sun, keywords: "home dashboard today overview" },
   { label: "Inbox", href: "/inbox", icon: Inbox, keywords: "unplanned no date" },
@@ -49,6 +56,7 @@ const NAV = [
   { label: "Settings", href: "/settings", icon: Settings, keywords: "preferences providers ai account" },
 ];
 
+// Ready-made questions for the assistant. Picking one starts a new conversation.
 const PROMPTS = [
   { label: "Plan my day", prompt: "Plan my day" },
   { label: "What's overdue?", prompt: "What's overdue?" },
@@ -57,6 +65,7 @@ const PROMPTS = [
   { label: "Draft a follow-up email to the recruiter", prompt: "Draft a follow-up email to the recruiter" },
 ];
 
+/** The palette dialog. Open state is in stores/ui. */
 export function CommandPalette() {
   const open = useUI((s) => s.commandOpen);
   const setOpen = useUI((s) => s.setCommandOpen);
@@ -66,9 +75,11 @@ export function CommandPalette() {
   const router = useRouter();
   const { ask } = useChatActions();
   const { setTheme, resolvedTheme } = useTheme();
+  // `query` is the text as typed. `search` follows it a moment later and is what goes to the server.
   const [query, setQuery] = React.useState("");
   const [search, setSearch] = React.useState("");
 
+  // Start empty the next time it opens.
   React.useEffect(() => {
     if (!open) {
       setQuery("");
@@ -76,14 +87,17 @@ export function CommandPalette() {
     }
   }, [open]);
 
+  // Wait 180 ms after the last key before searching.
   React.useEffect(() => {
     const t = window.setTimeout(() => setSearch(query.trim()), 180);
     return () => window.clearTimeout(t);
   }, [query]);
 
+  // From 2 characters on, and only while open, so the closed palette sends no requests.
   const taskSearch = useTasks({ view: "all", search: search || undefined, limit: 8 }, open && search.length >= 2);
   const tasks = search.length >= 2 ? taskSearch.data?.items ?? [] : [];
 
+  /** Closes the palette, then runs the action. */
   const run = React.useCallback(
     (fn: () => void) => {
       setOpen(false);
@@ -117,6 +131,7 @@ export function CommandPalette() {
                 No matches{search ? ` for “${search}”` : ""}. Try a task title or a page name.
               </Command.Empty>
 
+              {/* Matching tasks */}
               {search.length >= 2 ? (
                 <Command.Group heading="Tasks" className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:font-mono [&_[cmdk-group-heading]]:text-[10px] [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-[0.14em] [&_[cmdk-group-heading]]:text-muted">
                   {tasks.map((t) => {
@@ -141,6 +156,7 @@ export function CommandPalette() {
                 </Command.Group>
               ) : null}
 
+              {/* Actions */}
               <Command.Group heading="Actions" className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:font-mono [&_[cmdk-group-heading]]:text-[10px] [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-[0.14em] [&_[cmdk-group-heading]]:text-muted">
                 <PaletteItem icon={<Plus />} onSelect={() => run(() => setQuickAddOpen(true))} value="new task create add">
                   New task <span className="ml-auto mono text-[10px] text-muted">N</span>
@@ -167,6 +183,7 @@ export function CommandPalette() {
                 </PaletteItem>
               </Command.Group>
 
+              {/* Questions for the assistant */}
               <Command.Group heading="Ask the copilot" className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:font-mono [&_[cmdk-group-heading]]:text-[10px] [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-[0.14em] [&_[cmdk-group-heading]]:text-muted">
                 {PROMPTS.map((p) => (
                   <PaletteItem
@@ -180,6 +197,7 @@ export function CommandPalette() {
                 ))}
               </Command.Group>
 
+              {/* Pages */}
               <Command.Group heading="Go to" className="[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:pt-2 [&_[cmdk-group-heading]]:font-mono [&_[cmdk-group-heading]]:text-[10px] [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-[0.14em] [&_[cmdk-group-heading]]:text-muted">
                 {NAV.map((n) => {
                   const Icon = n.icon;
@@ -191,6 +209,7 @@ export function CommandPalette() {
                 })}
               </Command.Group>
             </Command.List>
+            {/* Key hints */}
             <div className="flex items-center justify-between border-t border-line px-4 py-2 text-[11px] text-muted">
               <span>
                 <kbd className="mono rounded border border-line bg-surface-2 px-1">↑↓</kbd> browse ·{" "}
@@ -205,6 +224,7 @@ export function CommandPalette() {
   );
 }
 
+/** One row with an icon. `value` is the text that the search matches. */
 function PaletteItem({
   icon,
   children,

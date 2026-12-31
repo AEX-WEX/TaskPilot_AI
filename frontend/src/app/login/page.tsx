@@ -1,3 +1,8 @@
+/**
+ * Login page (/login): sign in and create an account, in one form with two modes.
+ * On success the API sets an httpOnly session cookie, so this code never sees or stores a token.
+ * Someone who is already signed in is sent straight to the dashboard.
+ */
 "use client";
 
 import * as React from "react";
@@ -10,12 +15,14 @@ import { Button, Field, Input } from "@/components/ui";
 import type { User } from "@/lib/types";
 import { useMe } from "@/lib/hooks";
 
+// Used when the browser cannot list its timezones.
 const FALLBACK_ZONES = [
   "UTC", "Asia/Kolkata", "Asia/Dubai", "Asia/Singapore", "Asia/Tokyo", "Europe/London", "Europe/Berlin",
   "Europe/Paris", "America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles",
   "America/Toronto", "America/Sao_Paulo", "Australia/Sydney", "Africa/Nairobi",
 ];
 
+/** Timezone of this computer, or "UTC" when the browser does not tell. */
 function browserTimezone(): string {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -24,6 +31,7 @@ function browserTimezone(): string {
   }
 }
 
+/** All timezones for the select, with the user's own first. The Set removes the duplicate. */
 function allTimezones(): string[] {
   try {
     const fn = (Intl as unknown as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf;
@@ -34,6 +42,7 @@ function allTimezones(): string[] {
   }
 }
 
+// Selling points in the left panel.
 const HIGHLIGHTS = [
   "Natural-language capture — one sentence becomes prioritised, categorised tasks.",
   "A LangGraph copilot that asks before it changes anything.",
@@ -49,6 +58,8 @@ export default function LoginPage() {
   const [name, setName] = React.useState("");
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
+  // Start with values the server can also render. The real timezone is filled in by the effect below,
+  // otherwise the server and browser HTML could differ.
   const [timezone, setTimezone] = React.useState("UTC");
   const [zones, setZones] = React.useState<string[]>(FALLBACK_ZONES);
 
@@ -57,10 +68,12 @@ export default function LoginPage() {
     setZones(allTimezones());
   }, []);
 
+  // Already signed in: skip the form.
   React.useEffect(() => {
     if (me.data?.id && !me.isError) router.replace("/dashboard");
   }, [me.data?.id, me.isError, router]);
 
+  // One mutation for both modes. The user from the reply goes into the cache, so the app does not have to ask for it.
   const auth = useMutation<User, Error, void>({
     mutationFn: () =>
       mode === "login"
@@ -74,6 +87,7 @@ export default function LoginPage() {
     onError: (err) => toast.error(errorMessage(err)),
   });
 
+  /** Checks the fields a new account needs, then sends the form. The server checks everything again. */
   function submit(e: React.FormEvent) {
     e.preventDefault();
     if (auth.isPending) return;
@@ -141,6 +155,7 @@ export default function LoginPage() {
       {/* Form panel */}
       <section className="flex flex-col justify-center px-6 py-12 sm:px-12 lg:px-16">
         <div className="mx-auto w-full max-w-[400px]">
+          {/* Logo for small screens, where the left panel is not shown */}
           <div className="mb-8 flex items-center gap-2.5 lg:hidden">
             <span className="flex h-8 w-8 items-center justify-center rounded-full bg-ink text-paper">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
@@ -161,6 +176,7 @@ export default function LoginPage() {
           </p>
 
           <form onSubmit={submit} className="mt-7 space-y-4">
+            {/* Name and timezone are only asked for a new account */}
             {mode === "register" ? (
               <Field label="Your name" htmlFor="name">
                 <Input
@@ -230,6 +246,7 @@ export default function LoginPage() {
             </Button>
           </form>
 
+          {/* Switch between the two modes. What was typed stays; an old error is cleared. */}
           <div className="mt-6 flex items-center justify-between text-sm">
             <span className="text-muted">{mode === "login" ? "New to TaskPilot?" : "Already have an account?"}</span>
             <button
@@ -244,6 +261,7 @@ export default function LoginPage() {
             </button>
           </div>
 
+          {/* Privacy note */}
           <div className="mt-8 flex items-start gap-2.5 rounded-xl border border-line bg-surface/70 px-3.5 py-3 text-[12px] leading-relaxed text-muted">
             <LockKeyhole className="mt-0.5 h-3.5 w-3.5 shrink-0 text-pine" />
             <span>

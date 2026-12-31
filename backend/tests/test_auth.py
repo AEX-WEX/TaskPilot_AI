@@ -1,4 +1,9 @@
-"""Authentication, profile and per-user isolation."""
+"""Authentication, profile and per-user isolation.
+
+Covers sign-up, login by cookie and by bearer token, password change, and the rule that another
+user's data answers 404 (not 403), so nobody can learn which ids exist. Deeper token and header
+checks are in ``test_security.py``.
+"""
 from __future__ import annotations
 
 from tests.conftest import API, DEFAULT_PASSWORD, _make_client, signup
@@ -17,6 +22,7 @@ async def test_register_seeds_categories_and_sets_cookie(client):
     assert "password" not in body and "password_hash" not in body
     assert client.cookies.get("tp_token")
 
+    # Sign-up also copies the default categories into the new account.
     cats = (await client.get(f"{API}/categories")).json()
     assert len(cats) == 12
     assert all(c["is_system"] for c in cats)
@@ -49,12 +55,14 @@ async def test_login_logout_and_session(client, user):
     bad = await client.post(f"{API}/auth/login", json={"email": user["email"], "password": "WrongPassword1!"})
     assert bad.status_code == 401
 
+    # The email is matched without regard to upper or lower case.
     good = await client.post(f"{API}/auth/login", json={"email": user["email"].upper(), "password": DEFAULT_PASSWORD})
     assert good.status_code == 200, good.text
     assert (await client.get(f"{API}/auth/me")).json()["email"] == user["email"]
 
 
 async def test_bearer_token_works_without_cookie(user):
+    # A second client has no cookie, so only the header can sign it in.
     async with _make_client() as c:
         assert (await c.get(f"{API}/auth/me")).status_code == 401
         res = await c.get(f"{API}/auth/me", headers={"Authorization": f"Bearer {user['token']}"})

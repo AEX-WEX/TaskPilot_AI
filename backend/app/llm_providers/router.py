@@ -1,4 +1,8 @@
-"""Provider resolution, fallback chain, circuit breakers, retries and usage logging."""
+"""Provider resolution, fallback chain, circuit breakers, retries and usage logging.
+
+Every AI feature calls ``router.complete``. It decides which of the user's providers to use and moves
+to the next one on failure. The calls themselves are made by ``providers.py``.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -30,6 +34,7 @@ from app.services.auth import get_ai_settings
 log = get_logger("llm.router")
 
 
+# Failure count of one provider for one user. opened_at is set while the provider is being skipped.
 @dataclass
 class BreakerState:
     failures: int = 0
@@ -37,6 +42,8 @@ class BreakerState:
     last_error: str | None = None
 
 
+# After several failures in a row a provider is skipped for a while, so users do not wait on something
+# that is down. State is in memory: it resets on restart and each process has its own.
 class CircuitBreakers:
     def __init__(self, threshold: int | None = None, cooldown_seconds: int | None = None) -> None:
         self.threshold = threshold or settings.circuit_failure_threshold
@@ -47,10 +54,12 @@ class CircuitBreakers:
         return self._states.setdefault(key, BreakerState())
 
     def allow(self, key: str) -> bool:
+        """False while the provider is in its cooldown time."""
         st = self._state(key)
         if st.opened_at is None:
             return True
         if time.monotonic() - st.opened_at >= self.cooldown:
+            # The failure count is kept, so one more failure opens the breaker again at once.
             # Half-open: allow a probe request.
             st.opened_at = None
             return True
@@ -67,6 +76,7 @@ class CircuitBreakers:
             st.opened_at = time.monotonic()
 
     def snapshot(self, key: str) -> dict[str, Any]:
+        """Current state for the settings screen."""
         st = self._states.get(key)
         if st is None:
             return {"state": "closed", "failures": 0, "last_error": None, "retry_in_seconds": 0}
@@ -81,10 +91,12 @@ class CircuitBreakers:
         return {"state": "closed", "failures": st.failures, "last_error": st.last_error, "retry_in_seconds": 0}
 
     def reset(self, key: str) -> None:
+        """Forget old failures, for example after the user changed the provider settings."""
         self._states.pop(key, None)
 
 
 def _normalize_messages(messages: list[LLMMessage | dict]) -> list[LLMMessage]:
+    """Accept dicts or plain values as messages, so prompt builders do not need LLMMessage."""
     out: list[LLMMessage] = []
     for m in messages:
         if isinstance(m, LLMMessage):
@@ -96,14 +108,21 @@ def _normalize_messages(messages: list[LLMMessage | dict]) -> list[LLMMessage]:
     return out
 
 
+# Picks which providers to try for a user, calls them in order and logs the usage. All AI features use
+# the one shared instance at the bottom of this file.
 class LLMRouter:
     def __init__(self) -> None:
         self.breakers = CircuitBreakers()
+        # key -> (time saved, result). Filled by services/ai_config.py.
         self._health_cache: dict[str, tuple[float, Any]] = {}
 
     # ------------------------------------------------------------------ chain resolution
     @staticmethod
     def _config_from(provider: str, row: ProviderConfig | None, ai: AISetting) -> RuntimeConfig:
+        """Merge saved provider settings, general AI settings and the registry defaults, in that order.
+
+        Decrypts the API key. Without a saved row only Ollama counts as enabled.
+        """
         info = PROVIDER_INFO[provider]
         api_key = decrypt_secret(row.api_key_encrypted) if row and row.api_key_encrypted else ""
         if provider == "ollama":
@@ -126,6 +145,7 @@ class LLMRouter:
         )
 
     async def load_configs(self, db: AsyncSession, user_id) -> tuple[AISetting, dict[str, ProviderConfig | None], dict[str, RuntimeConfig]]:
+        """Load the AI settings, the saved row per provider (or None) and the merged config per provider."""
         ai = await get_ai_settings(db, user_id)
         rows = (await db.execute(select(ProviderConfig).where(ProviderConfig.user_id == user_id))).scalars().all()
         by_provider: dict[str, ProviderConfig | None] = {name: None for name in PROVIDER_INFO}
@@ -137,6 +157,7 @@ class LLMRouter:
 
     @staticmethod
     def _cloud_usable(cfg: RuntimeConfig) -> bool:
+        """True when a cloud provider is switched on and has what it needs to be called."""
         if cfg.provider == "ollama" or not cfg.enabled:
             return False
         if cfg.provider == "custom":
@@ -144,11 +165,17 @@ class LLMRouter:
         return bool(cfg.api_key and cfg.model)
 
     async def resolve_chain(self, db: AsyncSession, user: User | Any, *, allow_cloud: bool | None = None) -> list[RuntimeConfig]:
+        """Return the providers to try, in order. May be empty.
+
+        Privacy rule: cloud providers (everything except Ollama, also "custom") are only included when
+        the user gave consent and the caller did not pass ``allow_cloud=False``. The mode setting decides whether local or cloud goes first.
+        """
         user_id = user.id if hasattr(user, "id") else user
         ai, _, configs = await self.load_configs(db, user_id)
         local = configs["ollama"]
         clouds = [c for c in configs.values() if c.provider != "ollama" and self._cloud_usable(c)]
         order = list(ai.provider_order or [])
+        # The user's own order first. Providers not in it come after (100+), in registry order.
         clouds.sort(key=lambda c: order.index(c.provider) if c.provider in order else 100 + list(PROVIDER_INFO).index(c.provider))
         cloud_allowed = bool(ai.cloud_consent) and allow_cloud is not False
 
@@ -156,12 +183,14 @@ class LLMRouter:
             chain = clouds + ([local] if local.enabled and ai.fallback_enabled else [])
         elif ai.mode == "local_preferred" and cloud_allowed:
             chain = ([local] if local.enabled else []) + (clouds if ai.fallback_enabled else [])
+        # Local only, or a cloud mode without consent.
         else:
             chain = [local] if local.enabled else []
         return chain
 
     # ------------------------------------------------------------------ health cache
     def cached_health(self, key: str, ttl: float = 20.0) -> Any | None:
+        """Recent health result, or None. Avoids testing every provider each time the settings screen loads."""
         hit = self._health_cache.get(key)
         if hit and time.time() - hit[0] < ttl:
             return hit[1]
@@ -171,6 +200,7 @@ class LLMRouter:
         self._health_cache[key] = (time.time(), value)
 
     def invalidate_health(self, user_id) -> None:
+        """Drop the cached results of one user (keys start with the user id)."""
         prefix = str(user_id)
         for k in list(self._health_cache):
             if k.startswith(prefix):
@@ -191,6 +221,12 @@ class LLMRouter:
         overall_timeout_seconds: float | None = None,
         allow_cloud: bool | None = None,
     ) -> LLMResult:
+        """Get an answer from the first provider that works.
+
+        Tries the chain in order, with short retries, inside one overall time budget. Every outcome is
+        logged to AIUsageLog, and that log step COMMITS the caller's session (see ``_safe_log``).
+        Raises ProviderChainError when nothing worked; callers then use the built-in rules.
+        """
         user_id = user.id if hasattr(user, "id") else user
         chain = await self.resolve_chain(db, user_id, allow_cloud=allow_cloud)
         if not chain:
@@ -203,6 +239,7 @@ class LLMRouter:
         errors: list[dict] = []
 
         for idx, cfg in enumerate(chain):
+            # Breakers are per user, because each user has their own keys and URLs.
             key = f"{user_id}:{cfg.provider}"
             if not self.breakers.allow(key):
                 err = {"provider": cfg.provider, "kind": "circuit_open", "message": "Circuit breaker is open after repeated failures.", "retryable": True}
@@ -215,9 +252,11 @@ class LLMRouter:
             while attempt < max_attempts:
                 attempt += 1
                 remaining = budget - (time.monotonic() - started_overall)
+                # A second or less is not enough for a useful answer.
                 if remaining <= 1.0:
                     errors.append({"provider": cfg.provider, "kind": "timeout", "message": "Overall LLM time budget exhausted.", "retryable": False})
                     break
+                # Limit the call to the provider's own timeout and the budget that is left (but at least 3 seconds).
                 call_timeout = min(float(cfg.timeout_seconds), max(3.0, remaining))
                 if timeout_seconds:
                     call_timeout = min(call_timeout, float(timeout_seconds))
@@ -226,6 +265,7 @@ class LLMRouter:
                     result = await provider.complete(
                         msgs, schema=schema, temperature=temperature, max_tokens=max_tokens, timeout=call_timeout
                     )
+                    # True when an earlier provider in the chain was skipped or failed.
                     result.fallback_used = idx > 0
                     result.attempts = attempt
                     self.breakers.record_success(key)
@@ -241,10 +281,12 @@ class LLMRouter:
                     # A model that ran out of time is slow, not flaky: move on instead of doubling the wait.
                     too_slow = err.kind == "timeout"
                     if attempt < max_attempts and err.retryable and not too_slow and remaining > 2.0:
+                        # Wait a bit longer each time. The random part keeps parallel requests from retrying together.
                         delay = min(2.0, 0.35 * (2 ** (attempt - 1))) + random.uniform(0, 0.15)
                         log.info("llm_retry", provider=cfg.provider, kind=err.kind, attempt=attempt, delay=round(delay, 2))
                         await asyncio.sleep(delay)
                         continue
+                    # Give up on this provider: count one failure (not one per retry) and go to the next.
                     self.breakers.record_failure(key, f"{err.kind}: {err.message}")
                     await self._safe_log(
                         db, user_id=user_id, provider=cfg.provider, model=cfg.model, task_type=task_type,
@@ -255,6 +297,11 @@ class LLMRouter:
         raise ProviderChainError(errors)
 
     async def _safe_log(self, db: AsyncSession, **kwargs) -> None:
+        """Save one usage row. A logging problem must never break the user's request.
+
+        It commits on the given session, so pending changes of the caller are saved too; on an error it
+        rolls them back. Call the router before making changes that must stay uncommitted.
+        """
         try:
             prompt_tokens = int(kwargs.get("prompt_tokens") or 0)
             completion_tokens = int(kwargs.get("completion_tokens") or 0)
@@ -270,4 +317,5 @@ class LLMRouter:
             log.warning("ai_usage_log_failed", error=str(exc))
 
 
+# Shared instance: breakers and health cache only work when everyone uses the same one.
 router = LLMRouter()

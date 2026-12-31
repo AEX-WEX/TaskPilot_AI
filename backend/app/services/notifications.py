@@ -1,3 +1,8 @@
+"""In-app notifications (the bell menu): create, list and mark as read.
+
+Rows are created by ``services.reminders`` and read through ``api/routes/settings.py``. Every query is
+limited to the user's own notifications.
+"""
 from __future__ import annotations
 
 import uuid
@@ -23,7 +28,7 @@ async def create_notification(
     entity_id: str | None = None,
     dedupe_key: str | None = None,
 ) -> Notification | None:
-    """Create a notification; returns None when dedupe_key was already delivered."""
+    """Create a notification; returns None when dedupe_key was already delivered. Does not commit."""
     if dedupe_key:
         existing = (await db.execute(select(Notification.id).where(Notification.dedupe_key == dedupe_key))).scalar_one_or_none()
         if existing:
@@ -38,6 +43,8 @@ async def create_notification(
         entity_id=str(entity_id) if entity_id else None,
         dedupe_key=dedupe_key,
     )
+    # Another process may insert the same key after the check above. The savepoint undoes only this
+    # insert, not the caller's transaction.
     try:
         async with db.begin_nested():
             db.add(note)
@@ -50,6 +57,7 @@ async def create_notification(
 async def list_notifications(
     db: AsyncSession, user_id: uuid.UUID, *, unread_only: bool = False, limit: int = 50
 ) -> tuple[list[Notification], int]:
+    """Newest notifications, plus the total number of unread ones (not only those in the list)."""
     limit = max(1, min(limit, 200))
     stmt = select(Notification).where(Notification.user_id == user_id)
     if unread_only:
@@ -66,6 +74,7 @@ async def list_notifications(
 
 
 async def mark_read(db: AsyncSession, user_id: uuid.UUID, notification_id: uuid.UUID) -> bool:
+    """Mark one as read and commit. Returns False if it does not exist or belongs to someone else."""
     note = (
         await db.execute(
             select(Notification).where(Notification.id == notification_id, Notification.user_id == user_id)
@@ -80,6 +89,7 @@ async def mark_read(db: AsyncSession, user_id: uuid.UUID, notification_id: uuid.
 
 
 async def mark_all_read(db: AsyncSession, user_id: uuid.UUID) -> int:
+    """Mark everything as read and commit. Returns how many changed."""
     result = await db.execute(
         update(Notification)
         .where(Notification.user_id == user_id, Notification.read_at.is_(None))

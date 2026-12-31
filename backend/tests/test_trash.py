@@ -1,4 +1,8 @@
-"""Trash: deleting is reversible, trashed items are invisible everywhere, and they expire."""
+"""Trash: deleting is reversible, trashed items are invisible everywhere, and they expire.
+
+A deleted row only gets a ``deleted_at`` date. ``app.core.db`` hides such rows from every ORM query, so code
+that needs them asks for them with ``INCLUDE_TRASHED``.
+"""
 from __future__ import annotations
 
 import uuid
@@ -18,18 +22,21 @@ from tests.conftest import API, _make_client, signup
 
 
 async def _task(client, title: str, **extra) -> dict:
+    """Create a task and return it."""
     res = await client.post(f"{API}/tasks", json={"title": title, **extra})
     assert res.status_code == 201, res.text
     return res.json()
 
 
 async def _titles(client, view: str = "all", **params) -> list[str]:
+    """Task titles in one view, also checking that the total ignores trashed tasks."""
     body = (await client.get(f"{API}/tasks", params={"view": view, **params})).json()
     assert body["total"] == len(body["items"])
     return [t["title"] for t in body["items"]]
 
 
 async def _trash(client) -> list[dict]:
+    """What the user sees in the trash."""
     return (await client.get(f"{API}/trash")).json()["items"]
 
 
@@ -52,6 +59,7 @@ async def test_deleted_task_is_hidden_everywhere_and_restores_with_subtasks(clie
     assert (await client.get(f"{API}/dashboard")).json()["counts"]["upcoming"] == 0
     assert (await client.get(f"{API}/tasks/{dependent['id']}")).json()["blocked"] is False
     assert "Zebra report" not in {t["title"] for t in (await client.get(f"{API}/settings/export")).json()["tasks"]}
+    # Even a direct lookup misses the row, and its pending reminders are gone.
     async with SessionLocal() as db:
         assert await db.get(Task, uuid.UUID(parent["id"])) is None
         assert (await db.execute(select(func.count()).select_from(Reminder))).scalar_one() == 0
@@ -63,6 +71,7 @@ async def test_deleted_task_is_hidden_everywhere_and_restores_with_subtasks(clie
     back = (await client.get(f"{API}/tasks/{parent['id']}")).json()
     assert [s["title"] for s in back["subtasks"]] == ["Outline"], "a subtask deleted earlier stays in the trash"
     assert [i["title"] for i in await _trash(client)] == ["Dropped earlier"]
+    # Restoring creates the reminders again.
     async with SessionLocal() as db:
         assert (await db.execute(select(func.count()).select_from(Reminder))).scalar_one() > 0
 
@@ -115,6 +124,7 @@ async def test_expired_items_are_purged_but_recent_ones_are_kept(client, user):
     await client.post(f"{API}/tasks/{old['id']}/subtasks", json={"title": "Child"})
     await client.post(f"{API}/tasks/bulk", json={"ids": [old["id"], recent["id"]], "action": "delete"})
     await client.delete(f"{API}/jobs/{job['id']}")
+    # Make the items look old enough to expire instead of waiting.
     long_ago = utcnow() - timedelta(days=settings.trash_retention_days + 1)
     async with SessionLocal() as db:
         for model, title in ((Task, "Old"), (Task, "Child"), (JobApplication, None)):
@@ -123,6 +133,7 @@ async def test_expired_items_are_purged_but_recent_ones_are_kept(client, user):
                 if title is None or row.title == title:
                     row.deleted_at = long_ago
         await db.commit()
+        # Two, not three: the subtask goes with its parent and is not counted.
         assert await trash_service.purge_expired(db) == 2
         assert await trash_service.purge_expired(db) == 0
     assert [i["title"] for i in await _trash(client)] == ["Recent"]
@@ -131,9 +142,11 @@ async def test_expired_items_are_purged_but_recent_ones_are_kept(client, user):
 async def test_deleting_the_next_recurrence_does_not_bring_it_back(client, user):
     due = (utcnow() + timedelta(hours=1)).isoformat()
     task = await _task(client, "Water plants", due_at=due, recurrence={"freq": "daily", "interval": 1})
+    # Completing the task creates the next one, which the user then deletes.
     await client.post(f"{API}/tasks/{task['id']}/complete")
     (child,) = (await client.get(f"{API}/tasks", params={"view": "all"})).json()["items"]
     await client.delete(f"{API}/tasks/{child['id']}")
+    # The scheduler's repair step must not see this as a missing repeat, not even once the trash is empty.
     async with SessionLocal() as db:
         assert await task_service.repair_missing_recurrences(db) == 0
     await client.delete(f"{API}/trash")

@@ -5,6 +5,9 @@ rows (`sent_at IS NULL AND scheduled_at <= now`), so:
   * reminders survive restarts (they live in Postgres),
   * missed schedules are delivered on the next tick,
   * duplicate delivery is impossible (dedupe keys + sent_at + SKIP LOCKED).
+
+Task and job services call the ``sync_*`` functions after each change. ``workers.scheduler`` calls
+``run_scheduler_tick``, which turns due rows into in-app notifications.
 """
 from __future__ import annotations
 
@@ -47,6 +50,7 @@ async def _add_reminder(
     job_application_id: uuid.UUID | None = None,
     payload: dict | None = None,
 ) -> Reminder | None:
+    """Save a reminder unless one with the same dedupe key exists (then returns None). No commit."""
     exists = (await db.execute(select(Reminder.id).where(Reminder.dedupe_key == dedupe_key))).scalar_one_or_none()
     if exists:
         return None
@@ -60,6 +64,7 @@ async def _add_reminder(
         payload=payload,
     )
     # Guard against a concurrent scheduler tick inserting the same dedupe key.
+    # The savepoint keeps the rest of the transaction usable when the insert fails.
     try:
         async with db.begin_nested():
             db.add(row)
@@ -70,6 +75,10 @@ async def _add_reminder(
 
 
 async def remove_task_reminders(db: AsyncSession, task_id: uuid.UUID, *, only_pending: bool = True) -> None:
+    """Delete a task's reminders. Does not commit.
+
+    By default sent ones stay: their dedupe key prevents the same reminder from going out twice.
+    """
     stmt = delete(Reminder).where(Reminder.task_id == task_id)
     if only_pending:
         stmt = stmt.where(Reminder.sent_at.is_(None))
@@ -79,7 +88,11 @@ async def remove_task_reminders(db: AsyncSession, task_id: uuid.UUID, *, only_pe
 async def sync_task_reminders(
     db: AsyncSession, task: Task, *, lead_minutes: int = 60, now: datetime | None = None, tz_name: str = "UTC"
 ) -> None:
-    """Re-create pending deadline/overdue reminders for a task. Does not commit."""
+    """Re-create pending deadline/overdue reminders for a task. Does not commit.
+
+    Call it after any change to the due date, status or repeat rule. The due date is part of the dedupe
+    key, so a new date gives new reminders. Subtasks, closed tasks and undated tasks have none.
+    """
     now = ensure_utc(now) or utcnow()
     await remove_task_reminders(db, task.id, only_pending=True)
     if task.status != "active" or task.parent_id is not None or task.due_at is None:
@@ -95,6 +108,7 @@ async def sync_task_reminders(
 
     if due > now:
         deadline_at = due - lead
+        # The lead time has already started: remind right away.
         if deadline_at <= now:
             deadline_at = now + timedelta(seconds=5)
         await _add_reminder(
@@ -141,7 +155,10 @@ async def remove_job_reminders(db: AsyncSession, job_id: uuid.UUID, *, only_pend
 async def sync_job_reminders(
     db: AsyncSession, job: JobApplication, *, lead_minutes: int = 60, now: datetime | None = None
 ) -> None:
-    """Interview + follow-up reminders for a job application. Does not commit."""
+    """Re-create pending interview and follow-up reminders for a job application. Does not commit.
+
+    An interview gives two (24 hours and 1 hour before). Closed applications have none.
+    """
     now = ensure_utc(now) or utcnow()
     await remove_job_reminders(db, job.id, only_pending=True)
     if job.stage in {"rejected", "withdrawn"}:
@@ -166,6 +183,7 @@ async def sync_job_reminders(
     if job.follow_up_at and job.stage not in {"offer_received"}:
         follow = ensure_utc(job.follow_up_at)
         assert follow is not None
+        # A follow-up that is less than a day late is still worth one reminder.
         if follow > now - timedelta(days=1):
             at = follow - timedelta(minutes=max(0, int(lead_minutes)))
             if at <= now:
@@ -182,7 +200,11 @@ async def sync_job_reminders(
 
 
 async def _deliver(db: AsyncSession, reminder: Reminder, now: datetime) -> bool:
-    """Turn a due reminder row into a notification. Returns True if a notification was created."""
+    """Turn a due reminder row into a notification. Returns True if a notification was created.
+
+    The task or job is read again, because it may have been closed or deleted since the reminder was
+    planned. In that case nothing is sent.
+    """
     user = await db.get(User, reminder.user_id)
     tz_name = user.timezone if user else "UTC"
     notification_id = reminder.id
@@ -205,6 +227,7 @@ async def _deliver(db: AsyncSession, reminder: Reminder, now: datetime) -> bool:
             title = f"Overdue: {task.title}"
             body = f"Was due {local_due} and is still open."
             kind = "overdue"
+        # Daily tasks talk about the streak instead of a deadline.
         if is_daily(task.recurrence):
             streak = (streak_view(task, tz_name, now) or {}).get("current", 0)
             title = f"{'Time for' if kind == 'deadline' else 'Still to do'}: {task.title}"
@@ -251,6 +274,7 @@ async def _deliver(db: AsyncSession, reminder: Reminder, now: datetime) -> bool:
 
 
 def _parse_hhmm(value: str, default: time) -> time:
+    """Parse a "HH:MM" setting, or return the default if it is not valid."""
     try:
         hh, mm = value.split(":")
         return time(int(hh), int(mm))
@@ -259,7 +283,12 @@ def _parse_hhmm(value: str, default: time) -> time:
 
 
 async def _maybe_send_summaries(db: AsyncSession, now: datetime) -> int:
-    """Daily and weekly summaries with local-time awareness and missed-schedule catch-up."""
+    """Create the daily and weekly summary notifications that are due. Does not commit.
+
+    Times are in each user's timezone. The check is "at or after" the chosen time, so a summary missed
+    while the scheduler was down is still sent later that day. The dedupe key (one per user and day or
+    week) keeps it to one.
+    """
     created = 0
     users = (await db.execute(select(User))).scalars().all()
     for user in users:
@@ -297,6 +326,7 @@ async def _maybe_send_summaries(db: AsyncSession, now: datetime) -> int:
                         t for t in open_now
                         if t.due_at and start_utc <= ensure_utc(t.due_at) < end_utc  # type: ignore[operator]
                     ]
+                    # Most important open task; the earliest due date decides a tie, and no date comes last.
                     top = sorted(open_now, key=lambda t: (t.priority, ensure_utc(t.due_at) or datetime.max.replace(tzinfo=timezone.utc)))[:1]
                     parts = [
                         f"{completed_today} task{'s' if completed_today != 1 else ''} completed today",
@@ -345,7 +375,11 @@ async def _maybe_send_summaries(db: AsyncSession, now: datetime) -> int:
 
 
 async def run_scheduler_tick(db: AsyncSession, *, now: datetime | None = None, limit: int = 200) -> dict:
-    """One idempotent scheduler pass: deliver due reminders, summaries and repair recurring tasks."""
+    """One idempotent scheduler pass: deliver due reminders, summaries and repair recurring tasks.
+
+    Also moves missed daily tasks and empties expired trash. Each step commits by itself, so an error in
+    one step does not undo the work of the steps before it. Returns counters for the log.
+    """
     now = ensure_utc(now) or utcnow()
     assert now is not None
     stats = {"missed_days": 0, "delivered": 0, "skipped": 0, "suppressed": 0, "summaries": 0, "recurring_spawned": 0, "errors": 0}
@@ -366,12 +400,14 @@ async def run_scheduler_tick(db: AsyncSession, *, now: datetime | None = None, l
         .order_by(Reminder.scheduled_at.asc())
         .limit(limit)
     )
+    # Skip rows another process is delivering right now. Only PostgreSQL supports this.
     if db.bind is not None and db.bind.dialect.name == "postgresql":
         stmt = stmt.with_for_update(skip_locked=True)
     due = list((await db.execute(stmt)).scalars().all())
     for reminder in due:
         try:
             created = await _deliver(db, reminder, now)
+            # Also marked when nothing was sent, so an outdated reminder is not tried again.
             reminder.sent_at = now
             if created:
                 stats["delivered"] += 1

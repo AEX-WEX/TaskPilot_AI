@@ -1,4 +1,8 @@
-"""Dashboard aggregation: Today's Runway, priorities, progress and the Copilot Brief."""
+"""Dashboard aggregation: Today's Runway, priorities, progress and the Copilot Brief.
+
+Everything the dashboard page needs in one response, for ``api/routes/insights.py``. Read-only and
+without AI calls, so the page loads fast even when no model is available.
+"""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -21,6 +25,7 @@ def _local_time(t: Task, tz) -> str | None:
 
 
 async def dashboard_overview(db: AsyncSession, user: User, *, now: datetime | None = None) -> dict:
+    """Build the dashboard data. "Today" is the user's local day, not the UTC day."""
     now = ensure_utc(now) or utcnow()
     assert now is not None
     tz_name = user.timezone or "UTC"
@@ -28,6 +33,7 @@ async def dashboard_overview(db: AsyncSession, user: User, *, now: datetime | No
     start, end = day_bounds_utc(tz_name, now)
     pref = await get_preferences(db, user.id)
 
+    # Load the tasks once and sort them into groups in Python, instead of one query per group.
     rows = list(
         (
             await db.execute(
@@ -69,6 +75,8 @@ async def dashboard_overview(db: AsyncSession, user: User, *, now: datetime | No
     # A task that was due earlier today is in both lists; show it once, as overdue.
     open_today = overdue + [t for t in due_today if ensure_utc(t.due_at) >= now]
     runway_tasks = open_today[:30]
+    # Serialize each task once, even when it is in several groups. dump() leaves out tasks that are
+    # not in this selection.
     wanted: list[Task] = []
     for t in [*runway_tasks, *high[:8], *inbox[:6], *upcoming[:8], *completed_today[:8], *with_suggestions[:6]]:
         if t not in wanted:
@@ -90,6 +98,7 @@ async def dashboard_overview(db: AsyncSession, user: User, *, now: datetime | No
             "overdue": bool(t.due_at is not None and ensure_utc(t.due_at) < now),
         })
 
+    # Latest history entries across all tasks.
     activity_rows = list(
         (
             await db.execute(
@@ -105,6 +114,7 @@ async def dashboard_overview(db: AsyncSession, user: User, *, now: datetime | No
         for a in activity_rows
     ]
 
+    # Open and finished counts per category.
     cats = list((await db.execute(select(Category).where(Category.user_id == user.id).order_by(Category.sort_order.asc()))).scalars().all())
     active_by_cat: dict = {}
     done_by_cat: dict = {}
@@ -124,6 +134,7 @@ async def dashboard_overview(db: AsyncSession, user: User, *, now: datetime | No
     facts = await summary_facts(db, user, period="day", now=now)
     title, summary = deterministic_summary(facts, user.name)
     first = (user.name or "").split(" ")[0] or "there"
+    # The headline names the most pressing thing: overdue, then due today, then high priority.
     if overdue:
         headline = f"{first}, {len(overdue)} task{'s need' if len(overdue) != 1 else ' needs'} attention first."
         tone = "urgent"

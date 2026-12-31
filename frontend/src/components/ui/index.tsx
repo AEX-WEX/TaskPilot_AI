@@ -1,5 +1,11 @@
 "use client";
 
+/**
+ * Basic building blocks used on every page: buttons, badges, form fields, empty and error states.
+ * They only handle looks and accessibility; they load no data. Dialogs, menus and tooltips are in ./overlays.
+ * Every component takes `className`, and `cn` lets it override the default styles.
+ */
+
 import * as React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { Loader2 } from "lucide-react";
@@ -36,6 +42,7 @@ export const buttonStyles = cva(
   },
 );
 
+// `loading` shows a spinner and also disables the button, which prevents double clicks.
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement>, VariantProps<typeof buttonStyles> {
   loading?: boolean;
 }
@@ -69,14 +76,17 @@ export function Kbd({ children, className }: { children: React.ReactNode; classN
   );
 }
 
+/** Small loading spinner. */
 export function Spinner({ className }: { className?: string }) {
   return <Loader2 className={cn("h-4 w-4 animate-spin text-muted", className)} aria-hidden />;
 }
 
+/** Grey placeholder shown while content loads. */
 export function Skeleton({ className }: { className?: string }) {
   return <div className={cn("animate-pulse rounded-lg bg-surface-2", className)} aria-hidden />;
 }
 
+/** Small label. `tone` picks the colour. */
 export function Badge({
   children,
   className,
@@ -114,6 +124,7 @@ export function PriorityTicks({ priority, className, showLabel = false }: { prio
   return (
     <span className={cn("inline-flex items-center gap-1.5", meta.color, className)} title={`${meta.code} · ${meta.label}`}>
       <span className="inline-flex h-3 items-end gap-[2px]" aria-hidden>
+        {/* Four bars of growing height; the ones above the priority level are faded */}
         {[0, 1, 2, 3].map((i) => (
           <span
             key={i}
@@ -131,10 +142,12 @@ export function PriorityTicks({ priority, className, showLabel = false }: { prio
   );
 }
 
+/** Coloured dot of a category. */
 export function CategoryDot({ color, className }: { color?: string | null; className?: string }) {
   return <span className={cn("inline-block h-2 w-2 shrink-0 rounded-full", className)} style={{ backgroundColor: color || "#7C7569" }} aria-hidden />;
 }
 
+/** Title of a section inside a page. For the page title itself use PageHeader. */
 export function SectionHeading({
   eyebrow,
   title,
@@ -157,6 +170,7 @@ export function SectionHeading({
   );
 }
 
+/** Friendly message for an empty list, with an optional button. */
 export function EmptyState({
   icon,
   title,
@@ -180,6 +194,7 @@ export function EmptyState({
   );
 }
 
+/** Error box with an optional "Try again" button. */
 export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
     <div className="rounded-2xl border border-danger/30 bg-danger/5 px-5 py-4 text-sm text-danger">
@@ -194,6 +209,7 @@ export function ErrorState({ message, onRetry }: { message: string; onRetry?: ()
   );
 }
 
+/** Row of options where exactly one is active, e.g. List / Board / Calendar. */
 export function Segmented<T extends string>({
   value,
   onChange,
@@ -265,6 +281,7 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, React.TextareaHTML
   );
 });
 
+/** Native select with its own arrow, because the browser's arrow is switched off. */
 export const Select = React.forwardRef<HTMLSelectElement, React.SelectHTMLAttributes<HTMLSelectElement>>(function Select(
   { className, children, ...props },
   ref,
@@ -295,6 +312,7 @@ export function Label({ children, className, ...props }: React.LabelHTMLAttribut
   );
 }
 
+/** Label, control and optional hint. `htmlFor` must match the control's id, so the label belongs to it. */
 export function Field({
   label,
   hint,
@@ -317,6 +335,7 @@ export function Field({
   );
 }
 
+/** On/off switch. Always pass `label`: it is the only name screen readers get. */
 export function Toggle({
   checked,
   onChange,

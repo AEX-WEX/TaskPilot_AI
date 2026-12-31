@@ -1,4 +1,10 @@
-"""Assistant conversations backed by the LangGraph task graph and its checkpointer."""
+"""Assistant conversations backed by the LangGraph task graph and its checkpointer.
+
+Used by the /assistant routes. Each user message runs the graph in app/graphs/task_graph.py once and saves
+the reply as a message. When the graph wants to change tasks it pauses with a proposal. The paused state
+lives in the graph checkpoint until the user approves or rejects it (resume_conversation), or sends a new
+message, which drops the proposal.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -24,6 +30,7 @@ from app.schemas.assistant import ConversationOut, MessageOut
 
 log = get_logger("services.assistant")
 
+# Counts single messages, not question/answer pairs.
 MAX_HISTORY_TURNS = 8
 
 # Results of one turn. The graph state is checkpointed per conversation, so these are reset on every
@@ -38,6 +45,8 @@ class ReplyStopped(Exception):
     """The user pressed Stop while the assistant was working."""
 
 
+# One reply in progress. `stopped` tells a Stop by the user apart from any other cancellation. `task` is empty
+# until the graph starts.
 @dataclass
 class _Run:
     stopped: bool = False
@@ -49,9 +58,15 @@ _runs: dict[uuid.UUID, _Run] = {}
 
 
 def stop_reply(conversation_id: uuid.UUID) -> bool:
+    """Stop the reply in progress.
+
+    Returns False if there is none. Does not check the owner: the route does that first.
+    """
     run = _runs.get(conversation_id)
     if run is None:
         return False
+    # Set the flag before cancelling. If the graph has not started yet, _run_graph sees the
+    # flag and never starts.
     run.stopped = True
     if run.task is not None:
         run.task.cancel()
@@ -59,6 +74,11 @@ def stop_reply(conversation_id: uuid.UUID) -> bool:
 
 
 def _thread_config(conversation_id: uuid.UUID, db: AsyncSession | None = None, user: User | None = None) -> dict:
+    """Graph config for one conversation.
+
+    `thread_id` selects its checkpoint. The db session and user are passed here, not in the state, because the
+    state is saved to the checkpoint. The recursion limit stops endless loops.
+    """
     conf: dict[str, Any] = {"thread_id": f"conv:{conversation_id}"}
     if db is not None:
         conf["db"] = db
@@ -99,6 +119,7 @@ def _clean_meta(meta: dict | None) -> dict | None:
 
 
 async def list_conversations(db: AsyncSession, user: User, *, limit: int = 60) -> list[ConversationOut]:
+    """Conversations for the sidebar, newest first, each with a short preview of the last assistant reply."""
     rows = list(
         (
             await db.execute(
@@ -128,6 +149,7 @@ async def list_conversations(db: AsyncSession, user: User, *, limit: int = 60) -
 
 
 async def get_conversation_or_404(db: AsyncSession, user: User, conversation_id: uuid.UUID) -> AssistantConversation:
+    """Load a conversation only if it belongs to the user. Someone else's id gives the same 404."""
     conv = (
         await db.execute(
             select(AssistantConversation).where(
@@ -159,6 +181,7 @@ async def rename_conversation(db: AsyncSession, user: User, conv: AssistantConve
 
 
 async def delete_conversation(db: AsyncSession, user: User, conv: AssistantConversation) -> None:
+    """Delete the conversation with its messages, then its saved graph state. Commits."""
     await db.delete(conv)
     await db.commit()
     # Best-effort cleanup of checkpointed state so a stale thread cannot be resumed.
@@ -188,6 +211,10 @@ async def pending_approval_for(conversation_id: uuid.UUID) -> dict | None:
 
 
 async def conversation_detail(db: AsyncSession, user: User, conv: AssistantConversation) -> dict:
+    """Full conversation for the chat panel, including a proposal still waiting for approval, so it shows again
+    after a page reload.
+    """
+    # On equal timestamps the user message goes before the reply.
     msgs = sorted(list(conv.messages or []), key=lambda m: (ensure_utc(m.created_at), m.role != "user"))
     pending = await pending_approval_for(conv.id)
     return {
@@ -201,6 +228,7 @@ async def conversation_detail(db: AsyncSession, user: User, conv: AssistantConve
 
 
 def _extract_intr(result: dict) -> dict | None:
+    """The approval request if this run paused for the user, else None."""
     raw = result.get("__interrupt__")
     if not raw:
         return None
@@ -213,6 +241,7 @@ def _extract_intr(result: dict) -> dict | None:
 
 
 def _state_meta(result: dict, extra: dict | None = None) -> dict:
+    """Pick the parts of the final graph state that are saved with the assistant message."""
     meta = dict(result.get("meta") or {})
     out = {
         "intent": result.get("intent"),
@@ -236,6 +265,10 @@ def _state_meta(result: dict, extra: dict | None = None) -> dict:
 
 
 async def _run_graph(db: AsyncSession, user: User, conversation: AssistantConversation, payload: dict) -> dict:
+    """Run the graph as its own task, so stop_reply can cancel it, and with a time limit.
+
+    Raises ReplyStopped or TimeoutError.
+    """
     graph = get_graph()
     cfg = _thread_config(conversation.id, db, user)
     run = _runs[conversation.id]
@@ -246,6 +279,7 @@ async def _run_graph(db: AsyncSession, user: User, conversation: AssistantConver
         return await asyncio.wait_for(run.task, timeout=float(settings.graph_timeout_seconds))
     except asyncio.CancelledError:
         if run.stopped:
+            # A cancellation caused by Stop. Any other one is passed on unchanged below.
             raise ReplyStopped from None
         raise
 
@@ -254,6 +288,11 @@ async def send_message(
     db: AsyncSession, user: User, conv: AssistantConversation, content: str, timezone: str | None = None,
     task_ids: list[uuid.UUID] | None = None, pasted: bool = False,
 ) -> dict:
+    """Answer one user message.
+
+    Only one reply per conversation may run at a time, because two runs would write to the same checkpoint. A
+    second message gets a 409 error.
+    """
     conv_id = conv.id
     if conv_id in _runs:
         raise ConflictError("I'm still working on your last message. Wait for it or press Stop.", code="reply_in_progress")
@@ -274,13 +313,20 @@ def _history_text(message: AssistantMessage) -> str:
 async def _send_message(
     db: AsyncSession, user: User, conv: AssistantConversation, content: str, timezone: str | None, task_ids: list[uuid.UUID], pasted: bool = False,
 ) -> dict:
+    """Save the user message, run the graph, save the reply.
+
+    The user message is committed first, so it is kept even if the run fails. Failures become a normal assistant
+    message instead of an HTTP error.
+    """
     text = " ".join((content or "").split()) if len(content or "") < 200 else (content or "").strip()
     if not text:
         raise BadRequestError("Message cannot be empty.")
+    # Read this before the run, because the run overwrites the waiting proposal.
     pending = await pending_approval_for(conv.id)
 
     attached = []
     if task_ids:
+        # Tasks the user attached to the message. The query keeps only the user's own top-level tasks.
         stmt = select(Task.id, Task.title).where(Task.user_id == user.id, Task.parent_id.is_(None), Task.id.in_(task_ids))
         attached = [{"id": str(i), "title": title} for i, title in (await db.execute(stmt)).all()]
         if not attached:
@@ -295,15 +341,19 @@ async def _send_message(
         meta={"attached_tasks": attached} if attached else None,
     )
     db.add(user_msg)
+    # Name a new conversation after its first message.
     if first_user_message and conv.title in ("New conversation", "", None):
         conv.title = (" ".join(content.split())[:70] + ("…" if len(content) > 70 else ""))[:200]
     now = utcnow()
     conv.last_message_at = now
     await db.commit()
     await db.refresh(user_msg)
+    # Keep plain ids: a rollback below expires the loaded objects, and reading them would then fail.
     conv_id, user_id_saved, user_msg_id = conv.id, user.id, user_msg.id
 
     tz = timezone or user.timezone or "UTC"
+    # The original pasted text (a job ad, for example) is kept with the tasks made from it. When the user is
+    # correcting a proposal, reuse the text that the proposal came from.
     pasted_text = content if pasted or looks_like_pasted_post(content) else (pending or {}).get("pasted_text")
     state_in = {
         **_FRESH_TURN, "selected_task_ids": [t["id"] for t in attached],
@@ -336,6 +386,7 @@ async def _send_message(
     user = await db.get(User, user_id_saved) or user
     user_msg_id = user_msg_id
 
+    # Either the graph paused with a proposal, or it finished with a normal answer.
     interrupt_payload = _extract_intr(result)
     if interrupt_payload is not None:
         assistant_text = f"{interrupt_payload.get('summary') or ''}\n\nNothing changes until you approve.".strip()
@@ -365,6 +416,11 @@ async def _send_message(
 
 
 async def resume_conversation(db: AsyncSession, user: User, conv: AssistantConversation, approved: bool, edits: dict | None = None) -> dict:
+    """Continue a paused graph with the user's decision and save the result as a message.
+
+    On approval the graph changes the tasks. `edits` holds the user's changes to the proposal. Raises 400 if
+    nothing is waiting.
+    """
     pending = await pending_approval_for(conv.id)
     if pending is None:
         raise BadRequestError("There is no pending approval for this conversation.", code="no_pending_approval")
@@ -376,6 +432,7 @@ async def resume_conversation(db: AsyncSession, user: User, conv: AssistantConve
         )
     except asyncio.TimeoutError:
         await _safe_rollback(db)
+        # Unlike a timeout in _send_message, some approved changes may already be saved, so tell the user.
         result = {"response": "That took longer than expected, so I stopped. Some changes may not have been applied — check your task list.", "meta": {"provider": "rules"}, "intent": "plan", "approval_decision": {"approved": bool(approved)}}
     except Exception as exc:  # noqa: BLE001
         log.warning("assistant_resume_failed", conversation_id=str(conv.id), error=str(exc)[:400])
@@ -410,6 +467,7 @@ async def resume_conversation(db: AsyncSession, user: User, conv: AssistantConve
 
 
 async def _safe_rollback(db: AsyncSession) -> None:
+    """Clean the session after a failed run. A rollback error must not hide the first problem."""
     try:
         await db.rollback()
     except Exception:  # noqa: BLE001

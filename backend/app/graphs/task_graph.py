@@ -1,16 +1,20 @@
-"""TaskPilot's LangGraph workflow.
+"""TaskPilot's LangGraph workflow: one run per chat message.
 
-Stateful graph with checkpoints, bounded loops (single pass, recursion limit enforced) and a
-human-approval gate implemented with ``interrupt()``:
+Started and resumed by ``services/assistant.py``. Stateful graph with checkpoints, bounded loops
+(single pass, recursion limit enforced) and a human-approval gate implemented with ``interrupt()``:
 
-    intent_recognition
-      ├─ ingest → propose_changes → human_approval (interrupt) → execute_actions → respond
-      ├─ query  → context_retrieval → answer_query → respond
-      ├─ plan   → context_retrieval → task_planning → [human_approval] → execute_actions → respond
-      ├─ email  → context_retrieval → draft_email → respond
-      └─ chat   → context_retrieval → chat_respond → respond
+    intent_recognition → context_retrieval, then by intent:
+      ├─ ingest → propose_changes → [human_approval] → execute_actions → respond
+      ├─ query  → answer_query → respond
+      ├─ plan   → task_planning → [human_approval] → execute_actions → respond
+      ├─ email  → draft_email → respond
+      └─ chat   → chat_respond → respond
 
-CRUD never goes through the LLM: the REST endpoints call the task service directly.
+[human_approval] pauses the run. It is skipped when there is nothing to change, and a rejected
+proposal goes straight to respond. Key rule: tasks are only changed after the user approves.
+If no AI model is available, every branch falls back to fixed rules.
+
+Normal task editing in the UI never goes through the LLM: the REST endpoints call the task service directly.
 """
 from __future__ import annotations
 
@@ -39,10 +43,13 @@ log = get_logger("graphs.task")
 
 
 class AgentState(TypedDict, total=False):
+    # Input of one turn, set by services/assistant.py.
+    # ``now`` is the time the message was sent. It is saved, so "tomorrow" means the same after a late approval.
     message: str
     pasted_text: str | None
     timezone: str
     now: str
+    # Results of the nodes. The service resets most of them on every new message.
     intent: str
     intent_confidence: float
     context: dict[str, Any]
@@ -53,6 +60,7 @@ class AgentState(TypedDict, total=False):
     execution: list[dict[str, Any]]
     response: str
     meta: dict[str, Any]
+    # Last few chat messages, and the ids of tasks the user attached to this message (empty = none).
     history: list[dict[str, Any]]
     selected_task_ids: list[str]
 
@@ -62,6 +70,11 @@ class AgentState(TypedDict, total=False):
 # ---------------------------------------------------------------------------
 
 def _ctx(config) -> tuple[Any, Any]:
+    """Database session and user of this request.
+
+    They travel in the run config, not in the state, because the state is saved to the database
+    between steps and a session cannot be saved.
+    """
     conf = (config or {}).get("configurable", {})
     return conf["db"], conf["user"]
 
@@ -76,18 +89,26 @@ def _now(state: AgentState) -> datetime:
 
 
 def _tz(state: AgentState, user: Any = None) -> str:
+    """Timezone of the request, then the user's saved one, then UTC."""
     return state.get("timezone") or getattr(user, "timezone", None) or "UTC"
 
 
 async def _categories(db, user_id) -> list[Category]:
+    """The user's own categories, used to check category names in a proposal."""
     return list(
         (await db.execute(select(Category).where(Category.user_id == user_id).order_by(Category.sort_order.asc()))).scalars().all()
     )
 
 
 def _with_stage(meta: dict | None, stage: str, stage_meta: dict) -> dict:
+    """Return a copy of ``meta`` with the result of one stage merged in.
+
+    The chat shows it under a reply: which provider answered, notes and errors. It returns a new
+    dict because nodes should not change the state in place.
+    """
     meta = dict(meta or {})
     meta["stages"] = {**(meta.get("stages") or {}), stage: stage_meta}
+    # dict.fromkeys removes repeated notes and keeps their order.
     meta["notes"] = list(dict.fromkeys([*(meta.get("notes") or []), *(stage_meta.get("notes") or [])]))
     meta["errors"] = [*(meta.get("errors") or []), *(stage_meta.get("errors") or [])]
     if stage_meta.get("used_ai"):
@@ -99,6 +120,7 @@ def _with_stage(meta: dict | None, stage: str, stage_meta: dict) -> dict:
 
 
 def _fmt_local(value: str | datetime | None, tz_name: str) -> str | None:
+    """Short local time such as "Mon 05 Jan, 14:00", or None when there is no valid date."""
     dt = pipeline._parse_iso(value)
     if dt is None:
         return None
@@ -109,6 +131,7 @@ def _fmt_local(value: str | datetime | None, tz_name: str) -> str | None:
 # Nodes: routing
 # ---------------------------------------------------------------------------
 
+# Used without AI when tasks are attached: does the message ask to change them, or is it only a question?
 SELECTION_CHANGE_RE = re.compile(
     r"\b(plan|schedul\w*|reschedul\w*|move|postpone|push|delay|set|change|update|mark|complete|finish|close|"
     r"break|split|prioriti[sz]e|organi[sz]e|order|due|tag|rename)\b",
@@ -117,6 +140,7 @@ SELECTION_CHANGE_RE = re.compile(
 
 
 async def intent_recognition(state: AgentState) -> dict:
+    """First node: sort the message into ingest, query, plan, email or chat with fixed rules (no AI call)."""
     intent, confidence = pipeline.detect_intent(state.get("message", ""))
     return {"intent": intent, "intent_confidence": confidence}
 
@@ -126,6 +150,10 @@ async def intent_recognition(state: AgentState) -> dict:
 # ---------------------------------------------------------------------------
 
 async def context_retrieval(state: AgentState, config) -> dict:
+    """Load a snapshot of the user's tasks for the next node.
+
+    When tasks are attached, only those are loaded and job applications are left out.
+    """
     db, user = _ctx(config)
     context = await build_context(
         db, user, now=_now(state), query=state.get("message"), include_apps=not state.get("selected_task_ids"),
@@ -135,6 +163,7 @@ async def context_retrieval(state: AgentState, config) -> dict:
 
 
 def route_context(state: AgentState) -> str:
+    """Choose the next node from the intent. An unknown intent is handled as chat."""
     intent = state.get("intent") or "chat"
     return {
         "ingest": "propose_changes", "query": "answer_query", "plan": "task_planning", "email": "draft_email", "chat": "chat_respond",
@@ -142,11 +171,17 @@ def route_context(state: AgentState) -> str:
 
 
 async def answer_query(state: AgentState, config) -> dict:
+    """Answer a question about the user's tasks. Reads only, changes nothing.
+
+    Common questions are answered by rules from the data. Others go to the AI, and when that fails the
+    user gets a plain overview instead of an error.
+    """
     db, user = _ctx(config)
     context = state.get("context") or {}
     message = state.get("message", "")
     structured = answers.answer_structured_query(message, context)
     stage: dict[str, Any] = {"provider": "rules", "used_ai": False, "notes": [], "errors": []}
+    # The rules found an exact answer, so no AI call is needed.
     if structured is not None:
         text, ameta = structured
         return {
@@ -168,6 +203,7 @@ async def answer_query(state: AgentState, config) -> dict:
             "meta": _with_stage(state.get("meta"), "answer", stage),
         }
     except ProviderChainError as exc:
+        # The last two errors are enough to explain the problem to the user.
         stage["errors"] = exc.errors[-2:]
         stage["notes"].append("Answered from your data with the built-in summary (AI unavailable).")
         return {
@@ -186,6 +222,7 @@ async def answer_query(state: AgentState, config) -> dict:
 
 
 def _chat_fallback(message: str, context: dict, user: Any) -> str:
+    """Fixed replies for help, greetings, thanks and so on, used when no AI answer is available."""
     low = message.strip().lower()
     name = (getattr(user, "name", "") or "").split(" ")[0]
     if re.search(r"\b(help|what can you do|how does this work)\b", low):
@@ -218,10 +255,12 @@ def _chat_fallback(message: str, context: dict, user: Any) -> str:
 
 
 async def chat_respond(state: AgentState, config) -> dict:
+    """General conversation. Greetings get a fixed reply; the rest goes to the AI, with a fixed fallback."""
     db, user = _ctx(config)
     message = state.get("message", "")
     context = state.get("context") or {}
     stage: dict[str, Any] = {"provider": "rules", "used_ai": False, "notes": [], "errors": []}
+    # A simple "hi" does not need a slow model call.
     low = message.strip().lower()
     if pipeline.GREETING_RE.match(low) or re.match(r"^\s*(hi|hello|hey|yo|hiya|howdy|good (morning|afternoon|evening))\b", low):
         return {
@@ -288,11 +327,13 @@ def _next_slots(now: datetime, tz_name: str, count: int) -> list[datetime]:
 
 
 def deterministic_plan(context: dict, now: datetime, tz_name: str) -> PlanProposal:
+    """Build a plan with fixed rules, for when the AI is not available. Nothing is saved here."""
     counts = context.get("counts") or {}
     tasks = context.get("tasks") or {}
     actions: list[PlanAction] = []
     planned_ids: set[str] = set()
     selected = bool(context.get("selected_tasks"))  # plan everything the user picked
+    # 1. Turn suggested deadlines into real ones.
     for t in (tasks.get("with_suggested_due") or [])[:5]:
         if t.get("suggested_due_at") and not t.get("due_at"):
             actions.append(
@@ -303,8 +344,10 @@ def deterministic_plan(context: dict, now: datetime, tz_name: str) -> PlanPropos
             )
             planned_ids.add(t["id"])
 
+    # 2. Look for tasks without a date.
     top = tasks.get("top_ranked") or []
     # Give the most important undated tasks a concrete time slot today so the plan is actionable.
+    # Without a selection only P0-P2 tasks count, at most three, so the plan stays realistic.
     undated = [
         t for t in top
         if not t.get("due_at") and not t.get("suggested_due_at") and t["id"] not in planned_ids
@@ -324,6 +367,7 @@ def deterministic_plan(context: dict, now: datetime, tz_name: str) -> PlanPropos
             )
             planned_ids.add(t["id"])
 
+    # 3. Write the summary: focus order, overdue warning and what an approval would do.
     lines: list[str] = []
     if top:
         lines.append("Suggested focus order, based on priority scores and deadlines:")
@@ -352,6 +396,7 @@ _TITLE_STOPWORDS = {
 
 
 def _title_tokens(title: str) -> set[str]:
+    """Meaningful words of a title, for comparing titles."""
     words = re.findall(r"[a-z0-9]+", (title or "").lower())
     return {w for w in words if len(w) > 1 and w not in _TITLE_STOPWORDS}
 
@@ -361,6 +406,7 @@ def _title_covered(candidate: str, existing: list[str]) -> bool:
     cand = _title_tokens(candidate)
     if not cand:
         return True
+    # First test: one title contains the other. Second test: they share enough meaningful words.
     cand_norm = " ".join(re.findall(r"[a-z0-9]+", candidate.lower()))
     for title in existing:
         if not title:
@@ -380,6 +426,10 @@ def _title_covered(candidate: str, existing: list[str]) -> bool:
 async def _plan_goal_actions(
     db, user, message: str, context: dict, plan: dict, now: datetime, tz_name: str, cats,
 ) -> list[dict[str, Any]]:
+    """Find goals named in a plan request ("...to learn Python and call the bank") and propose them as new tasks.
+
+    Uses rules only. Goals that match an existing or already proposed task are skipped.
+    """
     if not message.strip():
         return []
     try:
@@ -397,6 +447,7 @@ async def _plan_goal_actions(
     for a in plan.get("actions") or []:
         if a.get("title"):
             existing.append(a["title"])
+    # These patterns recognise the command part of a message, such as "plan my day to".
     from app.agents import deterministic as det_rules
 
     actions: list[dict[str, Any]] = []
@@ -421,6 +472,7 @@ async def _plan_goal_actions(
                     action["due_at"] = iso(due)
             except Exception:  # noqa: BLE001
                 pass
+        # The draft may carry the category as an object, a dict or only a slug. Keep it only if the user has it.
         cat_obj = d.get("category")
         slug = d.get("category_slug") or getattr(cat_obj, "slug", None)
         if not slug and isinstance(cat_obj, dict):
@@ -432,11 +484,16 @@ async def _plan_goal_actions(
         if d.get("tags"):
             action["tags"] = list(d["tags"])[:8]
         actions.append(action)
+        # So a later draft in the same message cannot propose the same task again.
         existing.append(title)
     return actions
 
 
 async def task_planning(state: AgentState, config) -> dict:
+    """Create a plan proposal: AI first, fixed rules when it fails. Nothing is saved here.
+
+    Every version goes through ``sanitize_plan``, which drops actions on tasks the user does not own.
+    """
     db, user = _ctx(config)
     now = _now(state)
     tz = _tz(state, user)
@@ -462,6 +519,7 @@ async def task_planning(state: AgentState, config) -> dict:
     except Exception as exc:  # noqa: BLE001
         log.warning("plan_llm_failed", error=str(exc)[:300])
         stage["errors"].append({"provider": "plan", "kind": "error", "message": str(exc)[:200]})
+    # The AI failed or gave an unusable plan.
     if plan is None:
         det = deterministic_plan(context, now, tz)
         plan = await pipeline.sanitize_plan(db, user, det, categories=cats, now=now, link_text=_link_text(state))
@@ -471,10 +529,12 @@ async def task_planning(state: AgentState, config) -> dict:
     # jobs") should become proposed tasks — unless an existing task already covers them. Extraction is
     # deterministic here so planning never depends on a second LLM round-trip for new-task detection.
     goal_actions = (
+        # With attached tasks the plan is about those tasks only, so no new ones are proposed.
         [] if state.get("selected_task_ids")
         else await _plan_goal_actions(db, user, state.get("message", ""), context, plan, now, tz, cats)
     )
     if goal_actions:
+        # These sentences come from deterministic_plan and are no longer true once new tasks are added.
         base_summary = (plan.get("summary") or "").replace(
             "No task changes are proposed — this is a read-only focus order. Nothing will be modified.", ""
         ).replace(
@@ -488,6 +548,7 @@ async def task_planning(state: AgentState, config) -> dict:
             "warnings": plan.get("warnings") or [],
         }
         generated_by = plan.get("generated_by")
+        # Check the merged list again, because the new actions have not been validated yet.
         plan = await pipeline.sanitize_plan(db, user, merged, categories=cats, now=now, link_text=_link_text(state))
         plan["generated_by"] = generated_by
         goal_titles = [a["title"] for a in (plan.get("actions") or []) if a.get("type") == "create_task"]
@@ -499,6 +560,7 @@ async def task_planning(state: AgentState, config) -> dict:
                 f"{plan.get('summary') or ''}\n\nApproving this plan applies the actions below. "
                 f"Nothing changes unless you approve.{extra}"
             ).strip()
+    # Readable text for each action on the approval card.
     for a in plan.get("actions") or []:
         a["label"] = pipeline.plan_action_label(a)
     meta = _with_stage(state.get("meta"), "plan", stage)
@@ -509,7 +571,9 @@ async def task_planning(state: AgentState, config) -> dict:
 # Nodes: changes asked for in chat (create, edit, complete, delete)
 # ---------------------------------------------------------------------------
 
+# Limits the prompt size for users with many tasks.
 MAX_LISTED_TASKS = 120
+# A delete word followed within 60 characters by a word that points at tasks.
 DELETE_TASKS_RE = re.compile(
     r"\b(delete|remove|trash|erase|get rid of)\b.{0,60}\b(tasks?|these|those|them|duplicates|everything|all)\b", re.I | re.S
 )
@@ -520,6 +584,7 @@ async def _listed_tasks(db, user, only_ids: list[str] | None, tz: str) -> tuple[
     stmt = select(Task).where(Task.user_id == user.id, Task.parent_id.is_(None), Task.status == "active")
     if only_ids:
         stmt = stmt.where(Task.id.in_([uuid.UUID(i) for i in only_ids]))
+    # One extra row shows whether the list was cut off.
     rows = list((await db.execute(stmt.order_by(Task.created_at.desc()).limit(MAX_LISTED_TASKS + 1))).unique().scalars().all())
     ids: dict[str, str] = {}
     lines = [
@@ -544,6 +609,7 @@ def _link_text(state: AgentState) -> str:
 
 
 def _changes_title(actions: list[dict]) -> str:
+    """Card title such as "Create 2 tasks, delete 1 task"."""
     verbs = {"create_task": "Create", "delete_task": "Delete", "complete_task": "Complete"}
     counts: dict[str, int] = {}
     for a in actions:
@@ -553,6 +619,11 @@ def _changes_title(actions: list[dict]) -> str:
 
 
 async def _changes_without_ai(db, user, state: AgentState, cats, now: datetime, tz: str) -> tuple[str, list[PlanAction]]:
+    """Rule-based version of ``propose_changes``. Returns (reply text, actions).
+
+    With attached tasks it can delete or schedule them. Without them it can only create tasks: guessing
+    which task to delete would be unsafe.
+    """
     message = state.get("message", "")
     selected = state.get("selected_task_ids") or []
     context = state.get("context") or {}
@@ -568,6 +639,7 @@ async def _changes_without_ai(db, user, state: AgentState, cats, now: datetime, 
             "I need an AI model to work out which tasks you mean, and none is available right now. "
             "You can tick the tasks in your list and choose Delete instead."
         ), []
+    # "Can you call the bank?" is a request although it ends with a question mark.
     request = re.sub(r"^\s*(can|could|will|would) you\s+", "", message, flags=re.I)
     if message.rstrip().endswith("?") and not pipeline._TASK_VERB_START_RE.match(request):
         return _chat_fallback(message, context, user), []  # a question, not something to do
@@ -575,6 +647,7 @@ async def _changes_without_ai(db, user, state: AgentState, cats, now: datetime, 
     if not drafts:
         return (meta.get("notes") or ["I couldn't find a task in that message. Tell me what needs doing."])[0], []
     await pipeline.classify_drafts(db, user, drafts, categories=cats, use_ai=False)
+    # extract_drafts returns dicts for the capture flow; convert them into plan actions.
     actions = [
         PlanAction(
             type="create_task", title=d["title"], description=d.get("description"), due_at=iso(pipeline._parse_iso(d.get("due_at"))),
@@ -595,6 +668,7 @@ async def propose_changes(state: AgentState, config) -> dict:
     cats = await _categories(db, user.id)
     message = state.get("message", "")
     stage: dict[str, Any] = {"provider": "rules", "used_ai": False, "notes": [], "errors": []}
+    # ids maps the short ids shown to the model (T1) back to real task ids.
     listed, ids = await _listed_tasks(db, user, state.get("selected_task_ids"), tz)
     try:
         res = await router.complete(
@@ -603,13 +677,16 @@ async def propose_changes(state: AgentState, config) -> dict:
         )
         change = res.parsed if isinstance(res.parsed, ChangeRequest) else ChangeRequest.model_validate(res.parsed)
         reply = change.reply.strip()
+        # Deletes come in their own list. Merge both lists without deleting a task twice.
         deletes = list(dict.fromkeys(change.delete_task_ids))
         actions = [a for a in change.actions if not (a.type == "delete_task" and a.task_id in deletes)]
         actions += [PlanAction(type="delete_task", task_id=ref) for ref in deletes]
+        # An id the model made up stays as it is and is removed by sanitize_plan below.
         for a in actions:
             a.task_id = ids.get(a.task_id or "", a.task_id)
             a.depends_on_task_id = ids.get(a.depends_on_task_id or "", a.depends_on_task_id)
         stage.update(provider=res.provider, used_ai=True, model=res.model, fallback_used=res.fallback_used)
+    # No provider, a timeout or bad output: the rules below still give the user an answer.
     except Exception as exc:  # noqa: BLE001
         if not isinstance(exc, ProviderChainError):
             log.warning("change_request_failed", error=str(exc)[:300])
@@ -621,6 +698,7 @@ async def propose_changes(state: AgentState, config) -> dict:
         link_text=_link_text(state),
     )
     created = [a for a in plan["actions"] if a["type"] == "create_task"]
+    # The model may forget the link. With one new task it is clear where the link belongs.
     if len(created) == 1 and not created[0].get("link"):
         link = pick_link(state.get("pasted_text") or message)
         if link:
@@ -628,12 +706,14 @@ async def propose_changes(state: AgentState, config) -> dict:
     if state.get("pasted_text") and not stage["used_ai"]:
         for a in created:
             a.pop("description", None)  # no model to summarise it, so the full text is used
+    # Safety: with attached tasks, drop every change to another task, whatever the model proposed.
     if state.get("selected_task_ids"):
         allowed = set(state["selected_task_ids"])
         plan["actions"] = [a for a in plan["actions"] if a.get("task_id") is None or a["task_id"] in allowed]
     for a in plan["actions"]:
         a["label"] = pipeline.plan_action_label(a)
     meta = _with_stage(state.get("meta"), "changes", stage)
+    # Nothing to approve: answer with text only, and the graph skips the approval step.
     if not plan["actions"]:
         return {"answer": "\n\n".join([reply or "I'm not sure what to change. Can you tell me a bit more?", *plan["warnings"]]), "meta": meta}
     plan["title"] = _changes_title(plan["actions"])
@@ -641,6 +721,7 @@ async def propose_changes(state: AgentState, config) -> dict:
 
 
 def route_after_planning(state: AgentState) -> str:
+    """Ask for approval only when there is something to approve."""
     plan = state.get("plan") or {}
     return "human_approval" if plan.get("actions") else "respond"
 
@@ -649,9 +730,12 @@ async def human_approval(state: AgentState) -> dict:
     """Pauses the graph with interrupt(); resumes with {"approved": bool, "edits": {...}}."""
     plan = state.get("plan") or {}
     pasted_text = state.get("pasted_text")
+    # LangGraph runs this node again from the top after the user answers, so nothing before interrupt()
+    # may have side effects.
     actions = []
     for action in plan.get("actions") or []:
         item = {**action, "label": action.get("label") or pipeline.plan_action_label(action)}
+        # Show the full pasted text on the card when there is no AI summary. It becomes the description.
         if pasted_text and action.get("type") == "create_task" and not action.get("description"):
             item["description"] = pasted_text
         actions.append(item)
@@ -663,6 +747,7 @@ async def human_approval(state: AgentState) -> dict:
         "actions": actions,
         "warnings": plan.get("warnings") or [],
     }
+    # First run: stops here and saves the state. After the user's answer: returns that answer.
     decision = interrupt(payload)
     if isinstance(decision, dict):
         out = {
@@ -675,11 +760,17 @@ async def human_approval(state: AgentState) -> dict:
 
 
 def route_after_approval(state: AgentState) -> str:
+    """Only an explicit approval leads to ``execute_actions``, the node that changes tasks."""
     decision = state.get("approval_decision") or {}
     return "execute_actions" if decision.get("approved") else "respond"
 
 
 async def execute_actions(state: AgentState, config) -> dict:
+    """Apply the approved actions to the database and list what happened.
+
+    This is the only node that changes tasks. Each action is run separately, so one failure does not
+    stop the others.
+    """
     db, user = _ctx(config)
     now = _now(state)
     cats = await _categories(db, user.id)
@@ -688,6 +779,7 @@ async def execute_actions(state: AgentState, config) -> dict:
     edits = decision.get("edits") or {}
     actions = list(plan.get("actions") or [])
     stage: dict[str, Any] = {"provider": "rules", "used_ai": False, "notes": [], "errors": []}
+    # The client may send its own version of the list. It is not trusted: it gets the same checks as AI output.
     if isinstance(edits.get("actions"), list) and edits.get("actions"):
         try:
             proposal = PlanProposal(
@@ -700,6 +792,7 @@ async def execute_actions(state: AgentState, config) -> dict:
         except Exception as exc:  # noqa: BLE001
             log.warning("plan_edits_invalid", error=str(exc)[:200])
             stage["notes"].append("Your edited actions could not be validated, so the original plan was used.")
+    # Positions in the list that the user unticked on the approval card.
     remove = edits.get("remove") if isinstance(edits.get("remove"), list) else []
     results, errors = await pipeline.execute_plan_actions(
         db, user, actions, categories=cats, now=now, edits={"remove": remove},
@@ -736,9 +829,11 @@ EMAIL_PURPOSE_LABELS = {
 
 
 async def draft_email(state: AgentState, config) -> dict:
+    """Write an email draft and save it. Sending is a separate, confirmed step on the email endpoint."""
     db, user = _ctx(config)
     now = _now(state)
     draft, dmeta = await email_service.draft_for_message(db, user, state.get("message", ""), now=now)
+    # Data for the draft card in the chat.
     info = {
         "id": str(draft.id),
         "to_email": draft.to_email,
@@ -780,9 +875,11 @@ async def draft_email(state: AgentState, config) -> dict:
 # ---------------------------------------------------------------------------
 
 async def respond(state: AgentState) -> dict:
+    """Last node: every path ends here. Picks the final reply text."""
     answer = state.get("answer")
     if answer:
         return {"response": answer}
+    # No answer yet: the user rejected the plan, or there is a plan without actions to show.
     decision = state.get("approval_decision")
     if decision is not None and not decision.get("approved"):
         return {"response": "No changes were made. Tell me what you'd like instead."}
@@ -797,6 +894,7 @@ async def respond(state: AgentState) -> dict:
 # ---------------------------------------------------------------------------
 
 def build_graph(checkpointer=None):
+    """Connect the nodes. The checkpointer saves the state, which makes pause and resume possible."""
     builder = StateGraph(AgentState)
     builder.add_node("intent_recognition", intent_recognition)
     builder.add_node("propose_changes", propose_changes)
@@ -810,6 +908,7 @@ def build_graph(checkpointer=None):
     builder.add_node("respond", respond)
 
     builder.add_edge(START, "intent_recognition")
+    # Every intent needs the context first; the intent only decides what comes after it.
     builder.add_edge("intent_recognition", "context_retrieval")
 
     builder.add_conditional_edges(
@@ -834,11 +933,13 @@ def build_graph(checkpointer=None):
     return builder.compile(checkpointer=checkpointer)
 
 
+# The compiled graph is kept for reuse, with the id of the saver it was built for.
 _graph: Any = None
 _graph_saver_id: int | None = None
 
 
 def get_graph():
+    """Return the compiled graph. It is rebuilt when the checkpointer was replaced (startup, tests)."""
     global _graph, _graph_saver_id
     saver = get_checkpointer()
     if _graph is None or _graph_saver_id != id(saver):
@@ -848,6 +949,7 @@ def get_graph():
 
 
 def reset_graph_cache() -> None:
+    """Forget the compiled graph, so the next call builds a new one."""
     global _graph, _graph_saver_id
     _graph = None
     _graph_saver_id = None

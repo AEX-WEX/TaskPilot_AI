@@ -1,5 +1,11 @@
 "use client";
 
+/**
+ * The conversation view: messages, waiting plan, starter questions and the message box with voice typing.
+ * Used by the docked panel (compact) and the /assistant page. The draft, attached tasks and "sending" state live in
+ * stores/chat, so both places show the same chat. Sending, stopping and approving are done by useChatActions (lib/chat).
+ */
+
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -13,12 +19,14 @@ import { Button, ErrorState, Skeleton, Spinner, Textarea } from "@/components/ui
 import { ApprovalCard, MessageBubble, UserBubble } from "@/components/chat/messages";
 import { useChatStore } from "@/stores/chat";
 
+/** A starter question. `kind` "plan" gets a sparkle icon. */
 interface Suggestion {
   label: string;
   prompt: string;
   kind?: string;
 }
 
+// Used while the suggestions load or if that request fails.
 const FALLBACK_SUGGESTIONS: Suggestion[] = [
   { label: "Plan my day", prompt: "Plan my day", kind: "plan" },
   { label: "What's overdue?", prompt: "What's overdue?", kind: "query" },
@@ -27,6 +35,7 @@ const FALLBACK_SUGGESTIONS: Suggestion[] = [
   { label: "Plan my week", prompt: "Plan my week and block time for my top priorities", kind: "plan" },
 ];
 
+// Used instead when tasks are attached, because the question is then about those tasks.
 const ATTACHED_SUGGESTIONS: Suggestion[] = [
   { label: "Plan these", prompt: "Plan these tasks", kind: "plan" },
   { label: "What should I do first?", prompt: "Which of these should I focus on first?", kind: "query" },
@@ -51,6 +60,7 @@ export function ChatThread({ compact = false }: { compact?: boolean }) {
   });
   const listening = voice.status === "listening";
 
+  /** Starts or stops the microphone. Focus goes back to the box so the user can check the text. */
   function toggleVoice() {
     if (voice.status === "idle") {
       typed.current = input;
@@ -60,9 +70,11 @@ export function ChatThread({ compact = false }: { compact?: boolean }) {
   }
 
   async function submit() {
+    // Only one message can be in flight at a time, in any conversation.
     if (sending) return;
     // Wait for the last spoken words before sending.
     if (voice.status !== "idle") await voice.stop();
+    // Read the store again: the last spoken words were added after this render.
     const { input: text, pasted: wasPasted } = useChatStore.getState();
     if (text.trim()) void send(text, wasPasted);
   }
@@ -76,15 +88,19 @@ export function ChatThread({ compact = false }: { compact?: boolean }) {
 
   const messages = detail.data?.messages ?? [];
   const approval = detail.data?.pending_approval ?? null;
+  // A reply may be running in another conversation, so only show "Thinking…" in its own one.
   const sendingHere = sending && sending.conversationId === activeId ? sending : null;
+  // Show the sent text as a preview until the stored message arrives, so it never appears twice.
   const showPreview = !!sendingHere && messages.filter((m) => m.role === "user").length <= sendingHere.userMessagesBefore;
   const empty = !activeId && !sendingHere;
 
+  // Keep the newest message in view.
   React.useEffect(() => {
     const el = scroller.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages.length, approval, sendingHere, activeId]);
 
+  // focusTick goes up each time something (e.g. opening the chat) wants the message box to take focus.
   React.useEffect(() => {
     textarea.current?.focus();
   }, [focusTick]);
@@ -156,6 +172,7 @@ export function ChatThread({ compact = false }: { compact?: boolean }) {
         )}
       </div>
 
+      {/* Message box area */}
       <div className="border-t border-line bg-surface p-3">
         {sending && !sendingHere ? (
           <p className="mb-2 px-1 text-[12px] text-muted">Still answering in another conversation. You can send here when it finishes.</p>
@@ -173,6 +190,7 @@ export function ChatThread({ compact = false }: { compact?: boolean }) {
             </span>
           </div>
         ) : null}
+        {/* Text, microphone, and send or stop */}
         <form
           className="flex items-end gap-2"
           onSubmit={(e) => {
@@ -189,6 +207,7 @@ export function ChatThread({ compact = false }: { compact?: boolean }) {
               setInput(e.target.value);
             }}
             onKeyDown={(e) => {
+              // isComposing: Enter that confirms a word in an input method (e.g. Hindi or Japanese) must not send.
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 void submit();
@@ -232,6 +251,7 @@ export function ChatThread({ compact = false }: { compact?: boolean }) {
             </Button>
           )}
         </form>
+        {/* Voice status and language */}
         <div className="mt-1.5 flex items-center justify-between gap-2 px-1 text-[11px] text-muted">
           <span role="status">
             {voice.status === "loading"

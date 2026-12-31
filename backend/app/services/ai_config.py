@@ -1,4 +1,9 @@
-"""AI configuration service: provider settings, health, discovery, testing and usage."""
+"""AI configuration service: provider settings, health, discovery, testing and usage.
+
+Used by the /ai routes (the AI settings page). It stores the user's choices in AISetting (one row per
+user) and ProviderConfig (one row per provider). The LLM router reads those rows to decide which model
+to call. API keys are stored encrypted and only a masked form is ever returned.
+"""
 from __future__ import annotations
 
 import time
@@ -21,6 +26,7 @@ from app.models.user import AISetting, ProviderConfig, User
 from app.schemas.ai import AISettingsUpdate, ProviderTestIn, ProviderUpdate
 from app.services.auth import get_ai_settings
 
+# Sent to the UI as `requires_api_key`. 'custom' is not here because a self-hosted endpoint may need no key.
 CLOUD_NEEDS_KEY = {"openai", "gemini", "anthropic", "groq", "openrouter", "nvidia"}
 
 
@@ -31,6 +37,7 @@ def _validate_provider(provider: str) -> str:
 
 
 def _runtime_for_test(provider: str, base_cfg: RuntimeConfig, overrides: ProviderTestIn | None) -> RuntimeConfig:
+    """Copy the saved config and apply values typed in the form, so a test never changes the saved one."""
     cfg = RuntimeConfig(**base_cfg.__dict__)
     if overrides:
         if overrides.api_key:
@@ -43,6 +50,7 @@ def _runtime_for_test(provider: str, base_cfg: RuntimeConfig, overrides: Provide
 
 
 async def ai_settings_out(db: AsyncSession, user: User) -> dict:
+    """The user's global AI settings, plus the model that would be tried first right now."""
     ai = await get_ai_settings(db, user.id)
     chain = await router.resolve_chain(db, user.id)
     return {
@@ -60,6 +68,7 @@ async def ai_settings_out(db: AsyncSession, user: User) -> dict:
 
 
 async def update_ai_settings(db: AsyncSession, user: User, data: AISettingsUpdate) -> dict:
+    """Save only the fields the client sent. Commits and clears the user's cached provider health."""
     ai = await get_ai_settings(db, user.id)
     fields = data.model_fields_set
     if "mode" in fields and data.mode:
@@ -69,6 +78,8 @@ async def update_ai_settings(db: AsyncSession, user: User, data: AISettingsUpdat
         if not model:
             raise BadRequestError("A local model name is required.")
         ai.local_model = model
+        # The local model is stored in two places. The router prefers the provider row over the setting, so both
+        # must change together.
         row = await _get_row(db, user.id, "ollama")
         if row is None:
             row = ProviderConfig(user_id=user.id, provider="ollama", enabled=True, model=model)
@@ -87,6 +98,7 @@ async def update_ai_settings(db: AsyncSession, user: User, data: AISettingsUpdat
         ai.cloud_consent = bool(data.cloud_consent)
         if not ai.cloud_consent and ai.mode != "local_only":
             # Removing consent means local-only behaviour until the user opts back in.
+            # Nothing to change here: the router's resolve_chain() skips cloud providers when consent is off.
             pass
     if "provider_order" in fields and data.provider_order is not None:
         # Cloud providers only (Ollama is always the local fallback), de-duplicated, order preserved.
@@ -109,6 +121,7 @@ async def _get_row(db: AsyncSession, user_id: uuid.UUID, provider: str) -> Provi
 
 
 def _configured(provider: str, cfg: RuntimeConfig, row: ProviderConfig | None) -> bool:
+    """True when the provider has enough settings to be worth a health check."""
     if provider == "ollama":
         return bool(row is not None or cfg.enabled)
     if not cfg.enabled:
@@ -119,6 +132,11 @@ def _configured(provider: str, cfg: RuntimeConfig, row: ProviderConfig | None) -
 
 
 async def check_health(provider: str, cfg: RuntimeConfig, *, use_cache: bool = True, user_id: uuid.UUID | None = None, cache_ttl: float = 20.0) -> dict[str, Any]:
+    """Ask a provider if it is reachable and return the result as a dict.
+
+    This is a network call, so results are cached for `cache_ttl` seconds when `user_id` is given.
+    """
+    # The key starts with the user id because router.invalidate_health() clears entries by that prefix.
     cache_key = f"{user_id}:{provider}" if user_id else None
     if use_cache and cache_key:
         cached = router.cached_health(cache_key, ttl=cache_ttl)
@@ -139,6 +157,11 @@ async def check_health(provider: str, cfg: RuntimeConfig, *, use_cache: bool = T
 
 
 async def provider_overview(db: AsyncSession, user: User, *, refresh: bool = False) -> list[dict]:
+    """One entry per known provider for the settings page: saved values, health and circuit state.
+
+    Providers that are not set up are reported as "unconfigured" without a network call. `refresh` skips the
+    health cache.
+    """
     ai, rows, configs = await router.load_configs(db, user.id)
     chain = await router.resolve_chain(db, user.id)
     chain_names = {c.provider for c in chain}
@@ -185,9 +208,15 @@ async def provider_overview(db: AsyncSession, user: User, *, refresh: bool = Fal
 
 
 async def upsert_provider(db: AsyncSession, user: User, provider: str, data: ProviderUpdate) -> dict:
+    """Create or update one provider's settings and return its fresh overview entry.
+
+    Commits. The API key is encrypted before saving; an empty key means "keep the current one", and
+    `clear_api_key` removes it.
+    """
     _validate_provider(provider)
     row = await _get_row(db, user.id, provider)
     if row is None:
+        # Cloud providers start disabled, so saving a key alone does not turn one on.
         row = ProviderConfig(user_id=user.id, provider=provider, enabled=provider == "ollama")
         db.add(row)
     fields = data.model_fields_set
@@ -210,10 +239,12 @@ async def upsert_provider(db: AsyncSession, user: User, provider: str, data: Pro
         row.timeout_seconds = data.timeout_seconds
     if "max_tokens" in fields:
         row.max_tokens = data.max_tokens
+    # Keep the global setting in step with the provider row (see update_ai_settings).
     if provider == "ollama" and "model" in fields and row.model:
         ai = await get_ai_settings(db, user.id)
         ai.local_model = row.model
     await db.commit()
+    # Old health and failure counts belong to the old settings, so start clean.
     router.invalidate_health(user.id)
     router.breakers.reset(f"{user.id}:{provider}")
     overview = await provider_overview(db, user, refresh=True)
@@ -221,6 +252,7 @@ async def upsert_provider(db: AsyncSession, user: User, provider: str, data: Pro
 
 
 async def reset_provider(db: AsyncSession, user: User, provider: str) -> dict:
+    """Delete the saved settings (including the key) so the provider goes back to defaults. Commits."""
     _validate_provider(provider)
     row = await _get_row(db, user.id, provider)
     if row is not None:
@@ -233,6 +265,11 @@ async def reset_provider(db: AsyncSession, user: User, provider: str) -> dict:
 
 
 async def test_provider(db: AsyncSession, user: User, provider: str, overrides: ProviderTestIn | None = None) -> dict:
+    """Check a provider with the saved settings or with unsaved form values.
+
+    A normal test only checks that the endpoint answers. With `overrides.deep` it also sends one tiny prompt,
+    which proves the model can really reply.
+    """
     _validate_provider(provider)
     _, _, configs = await router.load_configs(db, user.id)
     cfg = _runtime_for_test(provider, configs[provider], overrides)
@@ -244,6 +281,7 @@ async def test_provider(db: AsyncSession, user: User, provider: str, overrides: 
         ok, status, detail, models = health.ok, health.status, health.detail, health.models
         if overrides and overrides.deep and ok:
             try:
+                # Call the provider directly, not through the router, so no fallback can hide a failure.
                 res = await ChatModelProvider(cfg).complete(
                     [LLMMessage(role="user", content="Reply with the single word OK.")], temperature=0, max_tokens=8, timeout=min(25.0, float(cfg.timeout_seconds))
                 )
@@ -254,6 +292,7 @@ async def test_provider(db: AsyncSession, user: User, provider: str, overrides: 
                 deep_detail = f"Model call failed ({exc.kind}): {exc.message}"
                 ok, status = False, "unavailable" if exc.kind != "auth" else "auth_error"
                 detail = deep_detail
+    # No key: health() still returns a clear message, but a deep test would be pointless.
     else:
         health = await ChatModelProvider(cfg).health()
         ok, status, detail, models = health.ok, health.status, health.detail, health.models
@@ -279,6 +318,7 @@ async def test_provider(db: AsyncSession, user: User, provider: str, overrides: 
 
 
 async def list_models(db: AsyncSession, user: User, provider: str, *, base_url: str | None = None, api_key: str | None = None) -> list[str]:
+    """Model names the provider offers. `base_url` and `api_key` let the form list models before saving."""
     _validate_provider(provider)
     _, _, configs = await router.load_configs(db, user.id)
     cfg = RuntimeConfig(**configs[provider].__dict__)
@@ -291,6 +331,10 @@ async def list_models(db: AsyncSession, user: User, provider: str, *, base_url: 
 
 
 async def usage_summary(db: AsyncSession, user: User, *, days: int = 30, limit: int = 12) -> dict:
+    """Totals of the user's AI calls for the last `days`, grouped by provider and by task type.
+
+    `recent` holds the newest `limit` calls and is not limited to the time window.
+    """
     since = utcnow() - timedelta(days=max(1, min(days, 365)))
     rows = (
         await db.execute(select(AIUsageLog).where(AIUsageLog.user_id == user.id, AIUsageLog.created_at >= since))
@@ -303,6 +347,7 @@ async def usage_summary(db: AsyncSession, user: User, *, days: int = 30, limit: 
     by_provider: dict[str, dict] = {}
     by_task: dict[str, dict] = {}
     for r in rows:
+        # `_lat` collects latencies for the average below and is removed before returning.
         p = by_provider.setdefault(r.provider, {"provider": r.provider, "calls": 0, "success": 0, "tokens": 0, "avg_latency_ms": 0.0, "_lat": []})
         p["calls"] += 1
         p["success"] += 1 if r.success else 0

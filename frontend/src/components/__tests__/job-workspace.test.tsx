@@ -1,4 +1,6 @@
-﻿import { render, screen, within } from "@testing-library/react";
+﻿// Tests the jobs page: documents inside an application, and the default resume and cover letter in the add form.
+
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
@@ -12,6 +14,7 @@ it("opens the document library from an application on the pipeline board", async
     position: 0, events: [], created_at: "2026-01-01T12:00:00Z", updated_at: "2026-01-01T12:00:00Z",
   };
   const file = { id: "letter-one", kind: "cover_letter", filename: "Acme letter.pdf", created_at: job.created_at, size_bytes: 1500 };
+  // Fake server: answers by path; anything else gets an empty list.
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     const path = new URL(url, "http://localhost").pathname;
     let data: unknown = [];
@@ -52,6 +55,7 @@ it("offers uploads on the empty board and preselects both defaults when adding a
   expect(form.getByRole("combobox", { name: "Resume" })).toHaveValue("r");
   const cover = form.getByRole("combobox", { name: "Cover letter" });
   expect(cover).toHaveValue("c");
+  // The default is only a suggestion; the user can choose no letter.
   await user.selectOptions(cover, "");
   expect(cover).toHaveValue("");
 });

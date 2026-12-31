@@ -1,3 +1,7 @@
+"""Request and response shapes for job applications, documents, email drafts and Gmail.
+
+In the ``...Update`` schemas only the fields that were sent are changed.
+"""
 from __future__ import annotations
 
 import uuid
@@ -32,11 +36,13 @@ class AttachmentRef(BaseModel):
     created_at: datetime
 
 
+# defaults maps "resume" and "cover_letter" to the id of the default file.
 class DocumentLibraryOut(BaseModel):
     items: list[AttachmentRef]
     defaults: dict[str, uuid.UUID]
 
 
+# Edited document text, saved as a new file.
 class DocumentVersionIn(BaseModel):
     format: Literal["docx", "pdf"] = "docx"
     name: str = Field(min_length=1, max_length=180)
@@ -44,6 +50,8 @@ class DocumentVersionIn(BaseModel):
 
 
 class JobApplicationCreate(BaseModel):
+    # Library files to copy into the application. Leave it out to use the defaults; null for a kind means no
+    # file.
     document_selection: dict[Literal["resume", "cover_letter"], uuid.UUID | None] | None = None
     original_text: str | None = Field(default=None, max_length=40000)
     company: str = Field(min_length=1, max_length=200)
@@ -71,6 +79,7 @@ class JobApplicationCreate(BaseModel):
     @field_validator("company", "role")
     @classmethod
     def clean(cls, v: str) -> str:
+        """Collapse repeated spaces and refuse values that contain only spaces."""
         v = " ".join(v.split())
         if not v:
             raise ValueError("This field is required")
@@ -111,6 +120,7 @@ class JobStageUpdate(BaseModel):
         return v
 
 
+# Built by ``serialize_jobs`` in the jobs service, which adds the calculated fields.
 class JobApplicationOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -139,6 +149,7 @@ class JobApplicationOut(BaseModel):
     follow_up_overdue: bool = False
 
 
+# stage_counts covers all applications, not only the filtered ones in items.
 class JobListOut(BaseModel):
     items: list[JobApplicationOut]
     total: int
@@ -149,6 +160,7 @@ class JDExtractIn(BaseModel):
     text: str = Field(min_length=20, max_length=40000)
 
 
+# Details found in a pasted job ad. provider is "rules" when no AI model was used.
 class JDExtractOut(BaseModel):
     company: str | None = None
     role: str | None = None
@@ -199,12 +211,14 @@ class EmailDraftUpdate(BaseModel):
     body: str | None = Field(default=None, max_length=40000)
 
 
+# confirm must be true or nothing is sent. mark_task_done also completes the task linked to the draft.
 class EmailSendIn(BaseModel):
     attachment_ids: list[uuid.UUID] = Field(default_factory=list, max_length=30)
     confirm: bool = False
     mark_task_done: bool = True
 
 
+# configured: the server has a Google OAuth client. connected: this user has linked an account.
 class GmailStatusOut(BaseModel):
     configured: bool
     connected: bool

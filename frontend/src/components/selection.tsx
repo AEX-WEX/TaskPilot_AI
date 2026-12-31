@@ -1,10 +1,16 @@
 "use client";
 
+/**
+ * Parts for selecting several items: tick box, "select all" line and the floating action bar.
+ * Used by the task lists, the jobs page and the trash page. The selection itself is kept by lib/use-selection.
+ */
+
 import * as React from "react";
 import { Check, Minus, X } from "lucide-react";
 import type { Selection } from "@/lib/use-selection";
 import { cn } from "@/lib/utils";
 
+/** Tick box for one item. `mixed` shows a dash, for "some selected". `onToggle` is told if Shift was held, for ranges. */
 export function SelectBox({
   checked,
   mixed = false,
@@ -25,6 +31,7 @@ export function SelectBox({
       aria-checked={mixed ? "mixed" : checked}
       aria-label={label}
       onClick={(e) => {
+        // The row around it usually opens the item on click, so stop the click here.
         e.stopPropagation();
         onToggle(e.shiftKey);
       }}
@@ -45,6 +52,7 @@ export function SelectAllBar({ selection, shown, total = shown, noun }: { select
   return (
     <div className="mb-2 flex items-center gap-2.5 px-2.5 text-[12.5px] text-ink-2">
       <SelectBox checked={selection.all} mixed={selection.some} label={selection.all ? "Clear selection" : label} onToggle={selection.toggleAll} />
+      {/* Mouse shortcut for the tick box. Out of the tab order and hidden from screen readers, because it repeats that control. */}
       <button type="button" tabIndex={-1} aria-hidden onClick={selection.toggleAll} className="font-medium hover:text-ink">
         {selection.count > 0 ? `${selection.count} selected` : label}
       </button>
@@ -99,4 +107,5 @@ export function BulkButton({ icon, children, onClick, disabled, danger }: { icon
   );
 }
 
+/** Look of the drop-downs inside BulkBar. */
 export const BULK_SELECT_CLASS = "!h-7 !w-[66px] @min-[520px]:!w-auto shrink-0 !rounded-full !border-paper/20 !bg-paper/10 !px-2.5 !text-[12px] !text-paper";

@@ -1,4 +1,6 @@
 // Domain types mirroring the FastAPI schemas (snake_case, so no mapping layer is needed).
+// Nothing checks them against the backend: when a schema in backend/app/schemas changes, change it here too.
+// Dates are ISO strings. `| string` after fixed values means the server may add new ones later.
 
 export interface User {
   id: string;
@@ -8,6 +10,7 @@ export interface User {
   created_at: string;
 }
 
+/** The counters are optional: they are only filled in by the endpoints that list categories. */
 export interface Category {
   id: string;
   name: string;
@@ -52,6 +55,7 @@ export interface Subtask {
   completed_at: string | null;
 }
 
+/** Short form of a task that another task waits for, or that waits for it. */
 export interface DependencyRef {
   id: string;
   title: string;
@@ -60,6 +64,7 @@ export interface DependencyRef {
   priority: number | null;
 }
 
+/** One line in a task's history. */
 export interface Activity {
   id: string;
   task_id?: string | null;
@@ -69,6 +74,7 @@ export interface Activity {
   created_at: string;
 }
 
+/** One reason behind a priority score, shown to explain it. */
 export interface PriorityFactor {
   label?: string;
   detail?: string;
@@ -80,6 +86,7 @@ export interface PriorityFactor {
 export interface Recurrence {
   freq: "daily" | "weekdays" | "weekly" | "monthly" | "yearly";
   interval: number;
+  /** For "weekly": which days, 0 = Monday. */
   days?: number[];
   until?: string | null;
 }
@@ -90,16 +97,19 @@ export interface Task {
   description: string | null;
   notes: string | null;
   status: "active" | "completed" | "archived" | string;
+  /** 0 (critical) to 3 (low); the same as P0 to P3. */
   priority: number;
   priority_code: string;
   priority_label: string;
   priority_source: "rule" | "ai" | "user" | string;
+  /** True when the user set the priority, so rules and AI must not change it. */
   priority_override: boolean;
   priority_score: number | null;
   priority_explanation: string | null;
   priority_factors: PriorityFactor[] | null;
   ai_suggested_priority: number | null;
   ai_priority_reason: string | null;
+  /** A date proposed for an important task without one. It counts only after the user accepts it. */
   suggested_due_at: string | null;
   suggested_due_reason: string | null;
   due_at: string | null;
@@ -124,7 +134,9 @@ export interface Task {
   created_at: string;
   updated_at: string;
   is_overdue: boolean;
+  /** Tasks this one waits for. */
   depends_on: DependencyRef[];
+  /** Tasks that wait for this one. */
   blocks: DependencyRef[];
   blocked: boolean;
   subtasks: Subtask[];
@@ -147,6 +159,7 @@ export interface ActivityFeedItem {
   created_at: string | null;
 }
 
+/** Everything the dashboard shows, in one response. */
 export interface Dashboard {
   generated_at: string;
   timezone: string;
@@ -185,6 +198,7 @@ export interface Dashboard {
   };
 }
 
+/** Rates are fractions from 0 to 1. */
 export interface Analytics {
   period: { days: number; from: string; to: string; timezone: string };
   totals: {
@@ -195,6 +209,7 @@ export interface Analytics {
     completed_in_window: number;
     created_in_window: number;
     completion_rate: number;
+    /** Tasks without a due date count as on time here; the next field leaves them out. */
     on_time_rate: number | null;
     on_time_with_due_rate: number | null;
     current_streak_days: number;
@@ -211,6 +226,7 @@ export interface Analytics {
     completion_rate: number; avg_completion_hours: number | null;
   }[];
   by_priority: { priority: number; code: string; label: string; active: number; completed: number }[];
+  /** 24 numbers: completed tasks per hour of the day, in the user's timezone. */
   by_hour: number[];
 }
 
@@ -244,6 +260,7 @@ export interface MessageOut {
   created_at: string;
 }
 
+/** One change the assistant wants to make. Which fields are set depends on `type`. */
 export interface ApprovalAction {
   type: string;
   label?: string;
@@ -255,6 +272,7 @@ export interface ApprovalAction {
   [key: string]: unknown;
 }
 
+/** A plan that is waiting. Nothing in it is saved until the user approves it. */
 export interface PendingApproval {
   type: string;
   title: string;
@@ -272,6 +290,7 @@ export interface ConversationDetailOut {
   last_message_at: string | null;
 }
 
+/** Only the new messages of this turn, not the whole conversation. */
 export interface MessageSendOut {
   conversation_id: string;
   messages: MessageOut[];
@@ -279,6 +298,7 @@ export interface MessageSendOut {
   meta?: Record<string, any> | null;
 }
 
+/** Result of quick capture: one text can become several tasks. */
 export interface CaptureOut {
   created: Task[];
   provider: string;
@@ -307,6 +327,7 @@ export interface ProviderConfig {
   configured: boolean;
   model: string | null;
   base_url: string | null;
+  /** The key itself is never sent to the browser, only a masked form. */
   has_api_key: boolean;
   api_key_masked: string | null;
   temperature: number | null;
@@ -316,6 +337,7 @@ export interface ProviderConfig {
   default_base_url: string | null;
   suggested_model: string | null;
   health: { status?: string; detail?: string; checked_at?: string; latency_ms?: number | null; models?: string[]; [key: string]: any };
+  /** Circuit breaker: after repeated failures a provider is skipped for a while. */
   circuit: { state?: string; failures?: number; opened_at?: string | null; [key: string]: any };
   in_active_chain: boolean;
 }
@@ -350,6 +372,7 @@ export interface Preferences {
   daily_summary_enabled: boolean;
   daily_summary_time: string;
   weekly_summary_enabled: boolean;
+  /** 0 = Monday, as in `workdays`. */
   weekly_summary_day: number;
   weekly_summary_time: string;
   browser_notifications: boolean;
@@ -358,6 +381,7 @@ export interface Preferences {
   workdays: number[];
 }
 
+/** Named like the browser's own Notification, so import it where both are used. */
 export interface Notification {
   id: string;
   kind: string;
@@ -385,6 +409,7 @@ export interface JobEvent {
   created_at: string;
 }
 
+/** `events` is the history of the application, such as stage changes. */
 export interface JobApplication {
   id: string;
   company: string;
@@ -417,6 +442,7 @@ export interface JobListOut {
   stage_counts: Record<string, number>;
 }
 
+/** Details read from a pasted job description, used to pre-fill the application form. */
 export interface JDExtract {
   company: string | null;
   role: string | null;
@@ -431,6 +457,7 @@ export interface JDExtract {
   provider: string;
 }
 
+/** An email for a job application. It is sent only when the user presses Send. */
 export interface EmailDraft {
   id: string;
   job_application_id: string | null;
@@ -449,6 +476,7 @@ export interface EmailDraft {
   updated_at: string;
 }
 
+/** `configured`: the server has Google credentials. `connected`: this user has linked an account. */
 export interface GmailStatus {
   configured: boolean;
   connected: boolean;
@@ -456,6 +484,7 @@ export interface GmailStatus {
   can_connect: boolean;
 }
 
+/** Result of importing a backup file; `imported` counts the records per kind. */
 export interface ImportOut {
   imported: Record<string, number>;
   mode: string;

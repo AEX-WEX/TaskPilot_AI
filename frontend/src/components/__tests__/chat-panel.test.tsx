@@ -1,3 +1,6 @@
+// Tests the chat side panel together with the real store and actions (lib/chat.ts). Only the server is fake:
+// a reply stays open until the test calls `answer`, so tests can act while the AI is "thinking".
+
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -12,6 +15,7 @@ const at = "2026-01-01T10:00:00Z";
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const message = (id: string, role: string, content: string) => ({ id, conversation_id: "c1", role, content, meta: {}, created_at: at });
 
+// What the fake server has stored, what the page sent, every call made, and how to finish the open reply.
 let messages: unknown[];
 let sent: { content: string; task_ids: string[] }[];
 let calls: string[];
@@ -40,6 +44,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+/** Renders the panel and opens it. */
 function open() {
   const view = render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -51,6 +56,7 @@ function open() {
 }
 
 const box = () => screen.getByLabelText("Message the assistant");
+/** Types a message and sends it with Enter. */
 function say(text: string) {
   fireEvent.change(box(), { target: { value: text } });
   fireEvent.keyDown(box(), { key: "Enter" });
@@ -80,6 +86,7 @@ it("asks the server to stop, and keeps what I typed meanwhile", async () => {
   open();
   say("Long question");
   await waitFor(() => expect(sent).toHaveLength(1));
+  // The box is free while waiting, so the user can already write the next message.
   fireEvent.change(box(), { target: { value: "next one" } });
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
   await waitFor(() => expect(calls).toContain("POST /conversations/c1/stop"));

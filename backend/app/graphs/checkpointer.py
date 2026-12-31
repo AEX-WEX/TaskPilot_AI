@@ -22,6 +22,7 @@ from app.core.logging import get_logger
 
 log = get_logger("graphs.checkpointer")
 
+# Module state: the active saver, plus the connection, loop and thread that must be closed at shutdown.
 _saver: Any = None
 _saver_cm: Any = None
 _loop: asyncio.AbstractEventLoop | None = None
@@ -30,6 +31,7 @@ _kind: str = "uninitialised"
 
 
 def checkpointer_kind() -> str:
+    """Which saver is active: "postgres", "memory" or "uninitialised". Shown by the health endpoint."""
     return _kind
 
 
@@ -51,6 +53,7 @@ class _LoopBoundCheckpointer(BaseCheckpointSaver):
         self.serde = saver.serde
 
     def _submit(self, coro: Any):
+        # Run the coroutine on the saver's own loop and give the caller something it can await on its loop.
         future = asyncio.run_coroutine_threadsafe(coro, self._loop)
         return asyncio.wrap_future(future)
 
@@ -59,6 +62,7 @@ class _LoopBoundCheckpointer(BaseCheckpointSaver):
         return self._saver.config_specs
 
     def get_next_version(self, current: Any, channel: Any) -> Any:
+        # These two do no I/O, so they can be called directly from any thread.
         return self._saver.get_next_version(current, channel)
 
     def __getattr__(self, name: str) -> Any:
@@ -77,6 +81,7 @@ class _LoopBoundCheckpointer(BaseCheckpointSaver):
         return await self._submit(self._saver.aget_tuple(config))
 
     async def alist(self, config: Any, *, filter: Any = None, before: Any = None, limit: int | None = None):
+        # An async generator cannot be used from two event loops, so collect everything there first.
         async def _collect() -> list:
             return [item async for item in self._saver.alist(config, filter=filter, before=before, limit=limit)]
 
@@ -102,6 +107,7 @@ class _LoopBoundCheckpointer(BaseCheckpointSaver):
         return await self._submit(self._saver.aprune(thread_ids, strategy=strategy))
 
     async def aclose(self) -> None:
+        # Close the connection on the loop that opened it, then stop that loop.
         async def _shutdown() -> None:
             try:
                 if self._cm is not None:
@@ -114,10 +120,12 @@ class _LoopBoundCheckpointer(BaseCheckpointSaver):
         except Exception as exc:  # noqa: BLE001
             log.warning("checkpointer_close_failed", error=str(exc)[:200])
             self._loop.call_soon_threadsafe(self._loop.stop)
+        # Join in a worker thread, so waiting (5 seconds at most) does not block the server's event loop.
         await asyncio.to_thread(self._thread.join, 5)
 
 
 def _start_loop_thread() -> tuple[asyncio.AbstractEventLoop, threading.Thread]:
+    """Start a background thread with its own SelectorEventLoop and wait until it runs."""
     loop = asyncio.SelectorEventLoop()
     ready = threading.Event()
 
@@ -127,6 +135,7 @@ def _start_loop_thread() -> tuple[asyncio.AbstractEventLoop, threading.Thread]:
         try:
             loop.run_forever()
         finally:
+            # After loop.stop(): cancel what is still running, then close the loop.
             try:
                 pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
                 for task in pending:
@@ -139,6 +148,7 @@ def _start_loop_thread() -> tuple[asyncio.AbstractEventLoop, threading.Thread]:
             finally:
                 loop.close()
 
+    # daemon=True: this thread can never keep the process alive.
     thread = threading.Thread(target=runner, name="tp-checkpointer", daemon=True)
     thread.start()
     ready.wait(5)
@@ -146,6 +156,7 @@ def _start_loop_thread() -> tuple[asyncio.AbstractEventLoop, threading.Thread]:
 
 
 def get_checkpointer() -> Any:
+    """Return the active saver. Creates an in-memory one if startup has not set one."""
     global _saver, _kind
     if _saver is None:
         from langgraph.checkpoint.memory import InMemorySaver
@@ -156,15 +167,22 @@ def get_checkpointer() -> Any:
 
 
 def set_checkpointer(saver: Any) -> None:
+    """Replace the saver. The tests use this to give each run a fresh InMemorySaver."""
     global _saver, _kind
     _saver = saver
     _kind = "postgres" if saver is not None and saver.__class__.__name__.startswith("AsyncPostgres") else "memory"
 
 
 async def init_checkpointer() -> Any:
+    """Create the saver at startup: Postgres when it is configured and reachable, else memory.
+
+    The choice is made once. If Postgres comes back later, a restart is needed to use it again.
+    With the memory saver, pending approvals are lost on restart.
+    """
     global _saver, _saver_cm, _kind, _loop, _thread
     if _saver is not None:
         return _saver
+    # The tests set an empty URL, which selects the memory saver.
     dsn = (settings.checkpoint_database_url or "").strip()
     if dsn.startswith("postgresql"):
         loop: asyncio.AbstractEventLoop | None = None
@@ -177,6 +195,7 @@ async def init_checkpointer() -> Any:
             async def _setup() -> tuple[Any, Any]:
                 cm = AsyncPostgresSaver.from_conn_string(dsn)
                 saver = await cm.__aenter__()
+                # Creates or updates LangGraph's own tables. They are not part of the Alembic migrations.
                 await saver.setup()
                 return cm, saver
 
@@ -187,6 +206,7 @@ async def init_checkpointer() -> Any:
             return proxy
         except Exception as exc:  # noqa: BLE001
             log.warning("checkpointer_postgres_failed_falling_back_to_memory", error=str(exc)[:300])
+            # Do not leave the helper thread running when the setup failed.
             if loop is not None:
                 try:
                     loop.call_soon_threadsafe(loop.stop)
@@ -201,6 +221,7 @@ async def init_checkpointer() -> Any:
 
 
 async def close_checkpointer() -> None:
+    """Close the connection and the helper thread at shutdown, then reset the module state."""
     global _saver, _saver_cm, _kind, _loop, _thread
     saver = _saver
     if isinstance(saver, _LoopBoundCheckpointer):

@@ -1,5 +1,10 @@
 "use client";
 
+/**
+ * Docked chat panel, mounted once by the app shell so it stays open while the user moves between pages.
+ * It shows either the current conversation or the history list. State is in stores/chat, shared with the /assistant page.
+ */
+
 import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -19,17 +24,20 @@ export function ChatPanel() {
   return open && pathname !== "/assistant" ? <Panel /> : null;
 }
 
+/** The panel itself. Kept apart from ChatPanel so its conversation query only runs while the panel is open. */
 function Panel() {
   const activeId = useChatStore((s) => s.activeId);
   const setOpen = useChatStore((s) => s.setOpen);
   const show = useChatStore((s) => s.show);
   const detail = useConversation(activeId);
+  // True while the history list is shown instead of the messages.
   const [history, setHistory] = React.useState(false);
   const title = history ? "History" : activeId ? detail.data?.title || "Chat" : "New chat";
 
   return (
     <aside
       aria-label="Chat"
+      // The data-chat-panel attribute also drives the --chat-w width in globals.css, which keeps toasts and floating bars clear of the chat.
       data-chat-panel
       className="animate-fade-in fixed inset-y-0 right-0 z-40 flex w-full flex-col border-l border-line-strong bg-paper-2 shadow-[var(--shadow-pop)] sm:w-[400px] xl:shadow-none"
       onKeyDown={(e) => {
@@ -40,6 +48,7 @@ function Panel() {
         }
       }}
     >
+      {/* Title and buttons: new chat, history, full page, close */}
       <div className="flex h-14 shrink-0 items-center gap-0.5 border-b border-line pl-4 pr-2">
         <h2 className="min-w-0 flex-1 truncate font-display text-[17px] leading-tight text-ink">{title}</h2>
         <button

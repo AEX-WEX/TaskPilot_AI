@@ -1,3 +1,8 @@
+/**
+ * Dashboard (/dashboard): the start page after signing in. It answers "what should I do next?".
+ * Almost everything comes from one GET /dashboard request, which repeats every two minutes.
+ * The Copilot Brief is built from rules on the server, so loading this page never calls a model.
+ */
 "use client";
 
 import * as React from "react";
@@ -31,6 +36,7 @@ import { CopilotBrief } from "@/components/copilot-brief";
 import { TaskRow } from "@/components/task-row";
 import { useUI } from "@/stores/ui";
 
+/** One number in the strip at the top. It becomes a link when href is given. */
 function StatCell({
   label,
   value,
@@ -61,8 +67,13 @@ function StatCell({
   );
 }
 
+/**
+ * Deadlines the AI suggested for tasks without a date. A suggestion changes nothing until it is accepted.
+ * Reads the same cached dashboard query as the page, so it adds no request.
+ */
 function SuggestedDueCard() {
   const refresh = useRefreshTasks();
+  // Both actions refresh all task data afterwards, so the handled suggestion leaves the list.
   const accept = useTaskAction((id: string) => api.post<Task>(`/tasks/${id}/suggested-due/accept`), { success: "Suggested deadline applied." });
   const dismiss = useTaskAction((id: string) => api.post<Task>(`/tasks/${id}/suggested-due/dismiss`), { success: "Suggestion dismissed." });
   const dashboard = useDashboard();
@@ -106,6 +117,7 @@ function SuggestedDueCard() {
           ))}
         </ul>
       )}
+      {/* Manual refresh, only for screen readers */}
       {items.length > 0 ? (
         <button type="button" onClick={() => refresh()} className="sr-only">
           Refresh
@@ -116,6 +128,7 @@ function SuggestedDueCard() {
 }
 
 export default function DashboardPage() {
+  // ask() opens the chat and sends the question in a new conversation.
   const { ask } = useChatActions();
   const dashboard = useDashboard();
   const me = useMe();
@@ -123,6 +136,7 @@ export default function DashboardPage() {
   const openTask = useUI((s) => s.openTask);
   const data = dashboard.data;
 
+  // The date line and the fallback greeting use the browser's clock.
   const now = new Date();
   const dateLabel = format(now, "EEEE, d MMMM");
 
@@ -148,6 +162,7 @@ export default function DashboardPage() {
     return <ErrorState message={dashboard.isError ? errorMessage(dashboard.error) : "No dashboard data."} onRetry={() => void dashboard.refetch()} />;
   }
 
+  // The page shows short previews. The full lists are on their own pages.
   const c = data.counts;
   const runway = data.runway ?? [];
   const highPriority = data.high_priority ?? [];
@@ -156,6 +171,7 @@ export default function DashboardPage() {
   const topRanked = data.top_ranked ?? [];
   const recent = data.recent_activity ?? [];
   const categories = data.categories ?? [];
+  // The biggest category fills its bar; the others are drawn in proportion to it.
   const maxCat = Math.max(1, ...categories.map((x) => x.active + x.completed));
 
   return (
@@ -219,6 +235,7 @@ export default function DashboardPage() {
               </div>
             ) : (
               <ol className="relative">
+                {/* One line per task: time, dot coloured by urgency, then the normal task row. Overdue tasks come first. */}
                 {runway.map((t, i) => (
                   <li key={t.id} className="relative flex gap-3 pb-1.5 last:pb-0">
                     <div className="relative flex w-[62px] shrink-0 flex-col items-end pt-2.5">
@@ -319,6 +336,7 @@ export default function DashboardPage() {
         <div className="space-y-3">
           <SuggestedDueCard />
 
+          {/* Best next tasks, in the order set by the priority engine */}
           <section className="card p-4" aria-label="Top ranked">
             <SectionHeading title="Top ranked" className="mb-2.5" />
             {topRanked.length === 0 ? (
@@ -357,6 +375,7 @@ export default function DashboardPage() {
             )}
           </section>
 
+          {/* Seven biggest categories. Each bar shows done, then open tasks. */}
           <section className="card p-4" aria-label="Categories">
             <SectionHeading
               title="Categories"
@@ -402,6 +421,7 @@ export default function DashboardPage() {
             )}
           </section>
 
+          {/* Latest entries of the activity log */}
           <section className="card p-4" aria-label="Recent activity">
             <SectionHeading title="Recent activity" className="mb-2.5" />
             {recent.length === 0 ? (

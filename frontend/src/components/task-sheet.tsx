@@ -1,5 +1,12 @@
 "use client";
 
+/**
+ * Side sheet to view and edit one task. Mounted once by the app shell; opens when stores/ui has a selectedTaskId.
+ * There is no Save button. Title, description and notes save themselves shortly after typing stops; the other fields
+ * save when they change or lose focus. Almost every change goes through useTaskAction, which refreshes all task data.
+ * The user always decides: a manual priority wins over the engine, and a suggested deadline is only set after "Accept".
+ */
+
 import * as React from "react";
 import Link from "next/link";
 import { useQueryClient } from "@tanstack/react-query";
@@ -55,6 +62,7 @@ import { useTrashedToast } from "@/lib/trash";
 import { Menu, Sheet, Tip } from "@/components/ui/overlays";
 import { useUI } from "@/stores/ui";
 
+/** Date for the quick due-date buttons, in the user's local time. After 18:00, "this evening" means tomorrow evening. */
 function duePreset(kind: "evening" | "tomorrow" | "nextweek"): Date {
   const d = new Date();
   if (kind === "evening") {
@@ -70,6 +78,7 @@ function duePreset(kind: "evening" | "tomorrow" | "nextweek"): Date {
   return d;
 }
 
+/** Small heading of a section, with an optional icon and something on the right. */
 function SectionLabel({ icon, children, right }: { icon?: React.ReactNode; children: React.ReactNode; right?: React.ReactNode }) {
   return (
     <div className="mb-2 flex items-center justify-between gap-2">
@@ -82,6 +91,10 @@ function SectionLabel({ icon, children, right }: { icon?: React.ReactNode; child
   );
 }
 
+/**
+ * One line of "Why this priority?": what counted, and how many points it added or removed.
+ * Field names can differ (label or name, points or delta), so both are accepted.
+ */
 function FactorRow({ f, index }: { f: PriorityFactor; index: number }) {
   const label = String(f.label ?? f.name ?? `Factor ${index + 1}`);
   const detail = f.detail ? String(f.detail) : "";
@@ -102,6 +115,7 @@ function FactorRow({ f, index }: { f: PriorityFactor; index: number }) {
   );
 }
 
+/** The sheet's content. Mounted with key={taskId}, so another task always starts with fresh state. */
 function TaskSheetInner({ taskId }: { taskId: string }) {
   const closeTask = useUI((s) => s.closeTask);
   const openTask = useUI((s) => s.openTask);
@@ -119,7 +133,9 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
   const [dirty, setDirty] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [savedAt, setSavedAt] = React.useState<Date | null>(null);
+  // Id of the task that was copied into the fields. See the effect below.
   const loadedId = React.useRef<string | null>(null);
+  // Refs with the latest values, for saves that run later (timer, closing the sheet) and would otherwise see old ones.
   const taskRef = React.useRef<Task | undefined>(undefined);
   taskRef.current = task;
   const formRef = React.useRef({ title, description, notes });
@@ -127,6 +143,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
   const dirtyRef = React.useRef(false);
   dirtyRef.current = dirty;
 
+  // Copy the task into the fields only once. Later refetches must not overwrite what the user is typing.
   React.useEffect(() => {
     if (task && loadedId.current !== task.id) {
       loadedId.current = task.id;
@@ -144,6 +161,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [task?.id]);
 
+  /** Saves the title, description and notes, but only the ones that changed. An empty title is never sent. */
   const saveNow = React.useCallback(async () => {
     const current = taskRef.current;
     if (!current) return;
@@ -171,6 +189,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
     }
   }, [qc, refresh]);
 
+  // Autosave: 800 ms after the last key.
   React.useEffect(() => {
     if (!dirty || !task) return;
     const t = window.setTimeout(() => {
@@ -180,6 +199,8 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
   }, [title, description, notes, dirty, task, saveNow]);
 
   // Flush pending edits when the sheet closes.
+  // The ref is needed because the state in this closure can be old. The cleanup also runs each time saveNow
+  // changes, which is on every render because `refresh` is a new function each time.
   React.useEffect(() => {
     return () => {
       if (dirtyRef.current) void saveNow();
@@ -195,6 +216,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
   const duplicate = useTaskAction(() => api.post<Task>(`/tasks/${taskId}/duplicate`), {
     success: () => "Task duplicated.",
   });
+  // Delete moves the task to the trash. The toast with "Undo" replaces the normal success message, so return null.
   const remove = useTaskAction(() => api.del(`/tasks/${taskId}`), {
     success: () => {
       trashed("Task moved to Trash.", { task_ids: [taskId] });
@@ -202,6 +224,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
       return null;
     },
   });
+  // A manual priority stays until the user gives it back with resetPriority.
   const overridePriority = useTaskAction((priority: number) => api.post<Task>(`/tasks/${taskId}/priority-override`, { priority }), {
     success: (t) => `Priority set to ${t.priority_code} · ${t.priority_label}. You're in control — this won't be changed automatically.`,
   });
@@ -211,9 +234,11 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
   const acceptDue = useTaskAction(() => api.post<Task>(`/tasks/${taskId}/suggested-due/accept`), { success: "Suggested deadline applied." });
   const dismissDue = useTaskAction(() => api.post<Task>(`/tasks/${taskId}/suggested-due/dismiss`), { success: "Suggestion dismissed." });
   const patch = useTaskAction((body: Record<string, unknown>) => api.patch<Task>(`/tasks/${taskId}`, body), {});
+  // The AI replaces a long pasted description with a short summary, and may find a link. The original stays under "Context".
   const summarize = useTaskAction(() => api.post<Task>(`/tasks/${taskId}/summarize`), {
     success: (t) => {
       qc.setQueryData(["task", taskId], t);
+      // Fill the fields by hand, because the copy effect above runs only once per task.
       setDescription(t.description ?? "");
       setLink(t.link ?? "");
       return "Summary written. The original text is under Context.";
@@ -226,6 +251,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
     return api.upload(`/tasks/${taskId}/attachments`, fd);
   }, { success: "Attachment uploaded." });
   const removeAttachment = useTaskAction((attId: string) => api.del(`/tasks/attachments/${attId}`), { success: "Attachment removed." });
+  // Sends the full list of prerequisites; the server replaces the old list with it.
   const setDependencies = useTaskAction((ids: string[]) => api.put<Task>(`/tasks/${taskId}/dependencies`, { depends_on: ids }), {});
   const subtaskAction = useTaskAction(
     ({ id, action }: { id: string; action: "complete" | "restore" | "delete" }) =>
@@ -234,6 +260,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
   );
 
   // Local UI state
+  // Text in the fields that save on leaving them, and state of the prerequisite list.
   const [tagsText, setTagsText] = React.useState("");
   const [estimate, setEstimate] = React.useState("");
   const [newSubtask, setNewSubtask] = React.useState("");
@@ -242,6 +269,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
   const [loadingDeps, setLoadingDeps] = React.useState(false);
   const fileRef = React.useRef<HTMLInputElement>(null);
 
+  /** Loads the tasks for the "Add a prerequisite" list when it is first used. An error just leaves the list empty. */
   async function loadCandidateDeps() {
     if (candidateDeps.length || loadingDeps) return;
     setLoadingDeps(true);
@@ -255,6 +283,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
     }
   }
 
+  // Loading and error states. The close button must work in both.
   if (taskQuery.isLoading || !task) {
     if (taskQuery.isError) {
       return (
@@ -293,6 +322,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
   const engineMeta = task.ai_suggested_priority !== null && task.ai_suggested_priority !== undefined ? priorityMeta(task.ai_suggested_priority) : null;
   const deps = task.depends_on ?? [];
   const depIds = new Set(deps.map((d) => d.id));
+  // Prerequisites that can be added: not this task, not already added, and no subtasks.
   const candidates = candidateDeps.filter((c) => c.id !== task.id && !depIds.has(c.id) && !c.parent_id);
 
   const categoryValue = task.category?.id ?? "";
@@ -301,14 +331,17 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
   const original = typeof task.ai_meta?.original_text === "string" ? task.ai_meta.original_text.trim() : "";
   // A long pasted text is still the whole description, so offer to shorten it.
   const unsummarised = original.length > 280 && original === description.trim();
+  // These two repeat on fixed days: a missed day moves on by itself, so they get a different hint text.
   const isDaily = recFreq === "daily" || recFreq === "weekdays";
 
+  /** Saves the link when the field loses focus, then shows it as the server stored it. */
   function commitLink() {
     const next = link.trim();
     if (next === (task!.link ?? "")) return;
     patch.mutate({ link: next || null }, { onSuccess: (t) => setLink(t.link ?? "") });
   }
 
+  /** Turns "#Work, home" into clean tag names (lower case, no duplicates, at most 20) and saves them if they changed. */
   function commitTags(nextText = tagsText) {
     const next = Array.from(
       new Set(
@@ -323,6 +356,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
     patch.mutate({ tags: next });
   }
 
+  /** Saves the estimate in minutes. Empty removes it; an invalid number brings back the old value. */
   function commitEstimate() {
     const value = estimate.trim();
     const n = value ? Number(value) : null;
@@ -418,6 +452,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
           />
         </div>
 
+        {/* Save state and last change */}
         <div className="mt-1.5 flex items-center justify-between pl-9 text-[11px] text-muted">
           <span>
             {saving ? "Saving…" : dirty ? "Unsaved changes…" : savedAt ? `Saved ${savedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : `Created ${formatDueShort(task.created_at)}`}
@@ -435,6 +470,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
               aria-pressed={task.priority === i}
               disabled={overridePriority.isPending}
               onClick={() => {
+                // Clicking the current priority still counts if the engine chose it: it makes that choice the user's own.
                 if (task.priority === i && task.priority_override) return;
                 overridePriority.mutate(i);
               }}
@@ -568,6 +604,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
                 </option>
               ))}
             </Select>
+            {/* How the repeat works, and the streak */}
             {recurrence ? (
               <p className="mt-1 flex items-center gap-1 text-[11px] text-muted">
                 <Repeat className="h-3 w-3 shrink-0" /> {FREQ_LABELS[recurrence.freq] ?? recurrence.freq}
@@ -656,6 +693,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
           />
         </section>
 
+        {/* Original text, shown once the description says something else */}
         {original && original !== description.trim() ? (
           <details key={task.id} className="group mt-4">
             <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded text-[11px] font-semibold uppercase tracking-[0.12em] text-muted hover:text-ink [&::-webkit-details-marker]:hidden">
@@ -771,6 +809,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
               );
             })}
           </ul>
+          {/* Add a subtask */}
           <form
             className="mt-2 flex gap-2"
             onSubmit={(e) => {
@@ -799,6 +838,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
           {deps.length === 0 && task.blocks.length === 0 ? (
             <p className="mb-2 text-[12.5px] text-muted">Nothing blocks this task, and it doesn&apos;t block anything else.</p>
           ) : null}
+          {/* Tasks this one waits for */}
           {deps.length > 0 ? (
             <div className="mb-2">
               <div className="mb-1 text-[11px] font-medium text-muted">Waiting on</div>
@@ -823,6 +863,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
               </ul>
             </div>
           ) : null}
+          {/* Add a prerequisite. The empty first option is always selected, so the list acts like a button. */}
           <div className="flex gap-2">
             <Select
               value={depToAdd}
@@ -842,6 +883,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
               ))}
             </Select>
           </div>
+          {/* Tasks that wait for this one */}
           {task.blocks.length > 0 ? (
             <div className="mt-3">
               <div className="mb-1 text-[11px] font-medium text-muted">Blocks</div>
@@ -879,6 +921,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
             className="hidden"
             onChange={(e) => {
               const file = e.target.files?.[0];
+              // Clearing the input lets the user pick the same file again.
               e.target.value = "";
               if (file) uploadAttachment.mutate(file);
             }}
@@ -983,6 +1026,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
             </ul>
           ) : null}
 
+          {/* The AI's own suggestion, with a button to accept it if it is not in use */}
           {task.ai_suggested_priority !== null && task.ai_suggested_priority !== undefined ? (
             <div className="mt-3 flex flex-wrap items-start justify-between gap-2 rounded-xl border border-aster/20 bg-aster-soft/50 px-3 py-2.5">
               <div className="min-w-0 flex-1">
@@ -1051,6 +1095,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
   );
 }
 
+/** Opens the sheet for the selected task. The app shell mounts it once. */
 export function TaskSheet() {
   const selectedTaskId = useUI((s) => s.selectedTaskId);
   const closeTask = useUI((s) => s.closeTask);

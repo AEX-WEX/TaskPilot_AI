@@ -1,3 +1,8 @@
+/**
+ * Analytics page (/analytics): summary text, key numbers and charts about the user's tasks.
+ * The backend calculates every number, using the account's timezone. A model is only called when the user
+ * presses "Summarise with AI"; if that fails, the API answers with its built-in summary instead.
+ */
 "use client";
 
 import * as React from "react";
@@ -20,6 +25,7 @@ import { cn, formatMinutes, relativeTime } from "@/lib/utils";
 import { Badge, Button, ErrorState, SectionHeading, Segmented, Skeleton } from "@/components/ui";
 import { PageHeader } from "@/components/page-header";
 
+// Length of the analytics window in days. Kept as strings because the segmented control works with strings.
 const PERIODS = [
   { value: "7", label: "7 days" },
   { value: "30", label: "30 days" },
@@ -27,18 +33,21 @@ const PERIODS = [
   { value: "180", label: "6 months" },
 ];
 
+// Period of the summary text, separate from the window above. For "month" the API uses the last 30 days.
 const SUMMARY_PERIODS: { value: "day" | "week" | "month"; label: string }[] = [
   { value: "day", label: "Today" },
   { value: "week", label: "This week" },
   { value: "month", label: "This month" },
 ];
 
+/** Formats a rate as a percentage. Accepts a fraction (0.42) or a ready percentage (42); no value gives a dash. */
 function pct(v: number | null | undefined): string {
   if (v === null || v === undefined || Number.isNaN(v)) return "—";
   const n = v <= 1 ? v * 100 : v;
   return `${Math.round(n)}%`;
 }
 
+/** Tooltip shared by both charts. The chart library passes these props in when the pointer moves. */
 function ChartTip({ active, payload, label }: { active?: boolean; payload?: Array<{ name?: string; value?: number | string; color?: string }>; label?: string | number }) {
   if (!active || !payload?.length) return null;
   return (
@@ -55,6 +64,7 @@ function ChartTip({ active, payload, label }: { active?: boolean; payload?: Arra
   );
 }
 
+/** One key-number card at the top of the page. */
 function Stat({ icon, label, value, hint, tone = "default" }: { icon: React.ReactNode; label: string; value: React.ReactNode; hint?: string; tone?: "default" | "orange" | "pine" | "amber" }) {
   return (
     <div className="card p-4">
@@ -78,16 +88,19 @@ function Stat({ icon, label, value, hint, tone = "default" }: { icon: React.Reac
 export default function AnalyticsPage() {
   const [days, setDays] = React.useState("30");
   const [period, setPeriod] = React.useState<"day" | "week" | "month">("week");
+  // AI is off until asked for, so opening the page never waits for a model.
   const [wantAi, setWantAi] = React.useState(false);
   const analytics = useAnalytics(Number(days));
   const summary = useSummary(period, wantAi);
   const a = analytics.data;
 
+  // If the AI request itself fails, go back to the built-in summary instead of leaving an error on screen.
   React.useEffect(() => {
     if (!wantAi) return;
     if (summary.isError) setWantAi(false);
   }, [summary.isError, wantAi]);
 
+  // Chart rows. Memoised so the charts are not handed new data on every render.
   const daily = React.useMemo(
     () =>
       (a?.daily ?? []).map((d) => ({
@@ -107,6 +120,7 @@ export default function AnalyticsPage() {
       })),
     [a?.by_priority],
   );
+  // Tallest bar of the hour chart. At least 1, so an empty chart does not divide by zero.
   const hourMax = Math.max(1, ...(a?.by_hour ?? []));
 
   return (
@@ -175,11 +189,13 @@ export default function AnalyticsPage() {
                   </Badge>
                 </div>
                 <p className="mt-1.5 max-w-3xl whitespace-pre-line text-[14px] leading-relaxed text-ink-2">{summary.data.summary}</p>
+                {/* AI was asked for but the API had to use its built-in summary: tell the user why. */}
                 {!summary.data.used_ai && wantAi ? (
                   <p className="mt-1.5 text-[12px] text-amber">
                     The local model wasn&apos;t available or didn&apos;t return a usable answer, so this is the deterministic summary. Start Ollama and try again.
                   </p>
                 ) : null}
+                {/* The numbers behind the text. The API's field names are turned into labels. */}
                 {Object.keys(summary.data.stats ?? {}).length > 0 ? (
                   <dl className="mt-3 flex flex-wrap gap-x-5 gap-y-1.5 border-t border-line pt-3">
                     {Object.entries(summary.data.stats).slice(0, 8).map(([k, v]) => (
@@ -251,6 +267,7 @@ export default function AnalyticsPage() {
             <div className="h-[260px] w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={daily} margin={{ top: 6, right: 8, left: -22, bottom: 0 }}>
+                  {/* Fills that fade out below each line */}
                   <defs>
                     <linearGradient id="gDone" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="0%" stopColor="#1F4D3F" stopOpacity={0.32} />
@@ -296,6 +313,7 @@ export default function AnalyticsPage() {
               <SectionHeading eyebrow="Rhythm" title="When work gets finished" className="mb-1" />
               <p className="mb-3 text-[12.5px] text-muted">Completed tasks by the hour of completion (your local time).</p>
               <div className="flex h-[150px] items-end gap-[3px]" role="img" aria-label="Bar chart of completions by hour">
+                {/* Index = hour of the day. Small counts get a minimum height so they can still be seen. */}
                 {(a.by_hour ?? []).map((count, h) => (
                   <div key={h} className="group relative flex h-full flex-1 flex-col justify-end" title={`${String(h).padStart(2, "0")}:00 — ${count} completed`}>
                     <div
@@ -312,6 +330,7 @@ export default function AnalyticsPage() {
                 <span>18</span>
                 <span>23</span>
               </div>
+              {/* Busiest hour. If several hours are equal, the earliest one is named. */}
               {(() => {
                 const peak = (a.by_hour ?? []).reduce((best, c, i, arr) => (c > arr[best] ? i : best), 0);
                 const peakCount = a.by_hour?.[peak] ?? 0;
@@ -352,9 +371,11 @@ export default function AnalyticsPage() {
                   </thead>
                   <tbody>
                     {a.by_category
+                      // slice() first: sort() changes the array in place, and this one belongs to the query cache.
                       .slice()
                       .sort((x, y) => y.total - x.total)
                       .map((c) => {
+                        // Avoids dividing by zero for a category without tasks.
                         const total = Math.max(1, c.total);
                         return (
                           <tr key={c.id} className="border-b border-line/70 last:border-0">

@@ -1,5 +1,10 @@
 "use client";
 
+/**
+ * Help dialog with all keyboard shortcuts ("?" key), mounted once by the app shell.
+ * It only shows the SHORTCUTS list; the keys are handled in app-shell (useGlobalShortcuts).
+ */
+
 import { SHORTCUTS } from "@/lib/constants";
 import { Kbd } from "@/components/ui";
 import { Modal } from "@/components/ui/overlays";

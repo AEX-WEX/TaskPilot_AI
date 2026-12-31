@@ -1,5 +1,8 @@
 """add trash (deleted_at) to tasks and job applications
 
+Deleting an item now sets deleted_at instead of removing the row, so it can be restored. The index
+is for the filter that hides these rows from every query.
+
 Revision ID: b7c1f0a92d4e
 Revises: 994be2f935c8
 Create Date: 2026-12-30 17:20:00+00:00

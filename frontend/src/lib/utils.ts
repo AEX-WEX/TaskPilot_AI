@@ -1,3 +1,7 @@
+/**
+ * Small helpers used all over the UI: class names, dates, priorities and other display formats.
+ * Dates arrive from the API as UTC ISO strings and are shown in the browser's own timezone.
+ */
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 import {
@@ -14,10 +18,12 @@ import {
 } from "date-fns";
 import type { Task } from "./types";
 
+/** Joins class names; when two Tailwind classes conflict, the last one wins. */
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+/** Parses an ISO string. Returns null for missing or broken values instead of an invalid Date. */
 export function parseDate(value: string | null | undefined): Date | null {
   if (!value) return null;
   try {
@@ -28,7 +34,10 @@ export function parseDate(value: string | null | undefined): Date | null {
   }
 }
 
-/** Human, timezone-aware due label. */
+/**
+ * Due date as a person would say it: "Today, 15:30", "Fri, 09:00", "3 Mar, 09:00".
+ * `compact` drops the time, but only for dates further than a week away or in the past.
+ */
 export function formatDue(value: string | null | undefined, options: { withTime?: boolean; compact?: boolean } = {}): string {
   const d = parseDate(value);
   if (!d) return "No date";
@@ -38,31 +47,37 @@ export function formatDue(value: string | null | undefined, options: { withTime?
   if (isTomorrow(d)) return `Tomorrow${time}`;
   if (isYesterday(d)) return `Yesterday${time}`;
   const days = differenceInCalendarDays(d, startOfDay(new Date()));
+  // Within the next week the weekday alone is clear.
   if (days > 1 && days < 7) return `${format(d, "EEE")}${time}`;
   if (isThisYear(d)) return `${format(d, "d MMM")}${options.compact ? "" : time}`;
   return `${format(d, "d MMM yyyy")}${options.compact ? "" : time}`;
 }
 
+/** Always "15 Mar, 08:45", for places where the exact date matters more than "Today". */
 export function formatDueShort(value: string | null | undefined): string {
   const d = parseDate(value);
   if (!d) return "—";
   return format(d, "d MMM, HH:mm");
 }
 
+/** "5 minutes ago" or "in 2 days". */
 export function relativeTime(value: string | null | undefined): string {
   const d = parseDate(value);
   if (!d) return "";
   const diff = Date.now() - d.getTime();
+  // Also covers a server clock that is a little ahead of the browser's.
   if (Math.abs(diff) < 60_000) return "just now";
   return formatDistanceToNowStrict(d, { addSuffix: true });
 }
 
+/** ISO string to the local-time format that <input type="datetime-local"> needs. */
 export function toDateTimeLocal(value: string | null | undefined): string {
   const d = parseDate(value);
   if (!d) return "";
   return format(d, "yyyy-MM-dd'T'HH:mm");
 }
 
+/** The other way round: the input's local time to a UTC ISO string for the API. */
 export function fromDateTimeLocal(value: string): string | null {
   if (!value) return null;
   const d = new Date(value);
@@ -70,6 +85,7 @@ export function fromDateTimeLocal(value: string): string | null {
   return d.toISOString();
 }
 
+/** How one priority level looks. `hex` is for places that need a plain color value instead of a class. */
 export interface PriorityMeta {
   code: string;
   label: string;
@@ -80,6 +96,7 @@ export interface PriorityMeta {
   description: string;
 }
 
+/** The position in this list is the priority number the API uses: 0 = P0 ... 3 = P3. */
 export const PRIORITIES: PriorityMeta[] = [
   {
     code: "P0", label: "Critical", short: "Do first", color: "text-orange",
@@ -103,6 +120,7 @@ export const PRIORITIES: PriorityMeta[] = [
   },
 ];
 
+/** Look of a priority number. Values outside 0-3 use the nearest level. */
 export function priorityMeta(priority: number): PriorityMeta {
   return PRIORITIES[Math.max(0, Math.min(3, priority))] ?? PRIORITIES[2];
 }
@@ -121,6 +139,7 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** Up to two letters for the avatar. */
 export function initials(name: string): string {
   return name
     .split(/\s+/)
@@ -130,6 +149,7 @@ export function initials(name: string): string {
     .join("");
 }
 
+/** Greeting for the dashboard until the server's own greeting has loaded. */
 export function greetingFor(name: string, now = new Date()): string {
   const h = now.getHours();
   const part = h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
@@ -137,6 +157,7 @@ export function greetingFor(name: string, now = new Date()): string {
   return `${part}, ${first}`;
 }
 
+/** All searchable text of a task in lower case. */
 export function taskSearchText(task: Task): string {
   return [
     task.title,
@@ -148,10 +169,12 @@ export function taskSearchText(task: Task): string {
     .toLowerCase();
 }
 
+/** "priority_changed" to "Priority Changed", for values without a label of their own. */
 export function humanizeAction(action: string): string {
   return action.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+/** Labels for `recurrence.freq`. */
 export const FREQ_LABELS: Record<string, string> = {
   daily: "Every day",
   weekdays: "Every weekday",
@@ -182,6 +205,7 @@ export const STATUS_LABELS: Record<string, string> = {
   archived: "Archived",
 };
 
+/** Seconds as "2:05". */
 export function formatClock(seconds: number): string {
   const m = Math.floor(seconds / 60);
   const s = Math.floor(seconds % 60);

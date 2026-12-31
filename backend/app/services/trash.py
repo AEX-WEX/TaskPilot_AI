@@ -2,6 +2,9 @@
 
 Trashed rows keep their data but have ``deleted_at`` set. ``app.core.db`` hides them from every ORM
 query, so the code here opts back in with ``INCLUDE_TRASHED``.
+
+Used by the trash API and by the task and job services instead of a real delete. The scheduler calls
+``purge_expired`` to remove old items for good.
 """
 from __future__ import annotations
 
@@ -22,6 +25,7 @@ from app.services.auth import get_preferences
 
 
 async def _subtasks(db: AsyncSession, parent_ids: list[uuid.UUID]) -> list[Task]:
+    """Subtasks of these tasks, trashed or not."""
     if not parent_ids:
         return []
     stmt = select(Task).where(Task.parent_id.in_(parent_ids)).execution_options(**INCLUDE_TRASHED)
@@ -29,6 +33,7 @@ async def _subtasks(db: AsyncSession, parent_ids: list[uuid.UUID]) -> list[Task]
 
 
 async def _trashed(db: AsyncSession, model, user_id: uuid.UUID, ids: list[uuid.UUID] | None = None) -> list:
+    """The user's trashed rows of one model, newest first. ``ids=None`` means all of them."""
     stmt = select(model).where(model.user_id == user_id, model.deleted_at.is_not(None))
     if ids is not None:
         stmt = stmt.where(model.id.in_(ids))
@@ -38,10 +43,12 @@ async def _trashed(db: AsyncSession, model, user_id: uuid.UUID, ids: list[uuid.U
 
 async def trash_tasks(db: AsyncSession, user: User, tasks: list[Task], detail: str) -> int:
     """Move tasks to the trash together with their subtasks. Commits."""
+    # Imported here because services.tasks imports this module (circular import).
     from app.services.tasks import log_activity
 
     now = utcnow()
     subs = await _subtasks(db, [t.id for t in tasks])
+    # The dict removes duplicates: a selected subtask can also come in through its parent.
     for t in {t.id: t for t in [*tasks, *subs]}.values():
         if t.deleted_at is None:
             # Subtasks share the parent's timestamp, which is how a restore finds them again.
@@ -54,6 +61,7 @@ async def trash_tasks(db: AsyncSession, user: User, tasks: list[Task], detail: s
 
 
 async def trash_jobs(db: AsyncSession, jobs: list[JobApplication]) -> int:
+    """Move job applications to the trash and cancel their reminders. Commits."""
     now = utcnow()
     for job in jobs:
         job.deleted_at = now
@@ -63,6 +71,7 @@ async def trash_jobs(db: AsyncSession, jobs: list[JobApplication]) -> int:
 
 
 async def list_trash(db: AsyncSession, user: User) -> dict:
+    """Everything in the user's trash, newest first, with the date each item will be purged."""
     tasks = await _trashed(db, Task, user.id)
     jobs = await _trashed(db, JobApplication, user.id)
     trashed_ids = {t.id for t in tasks}
@@ -84,6 +93,10 @@ async def list_trash(db: AsyncSession, user: User) -> dict:
 
 
 async def restore(db: AsyncSession, user: User, task_ids: list[uuid.UUID], job_ids: list[uuid.UUID]) -> int:
+    """Take items out of the trash and schedule their reminders again. Commits.
+
+    Ids that are not in this user's trash are ignored. Returns the number of items restored.
+    """
     from app.services.tasks import log_activity
 
     tasks = await _trashed(db, Task, user.id, task_ids)
@@ -119,6 +132,7 @@ async def _purge(db: AsyncSession, tasks: list[Task], jobs: list[JobApplication]
     for row in [*tasks, *jobs]:
         await db.delete(row)
     await db.commit()
+    # Files go last: if the database delete fails, no row is left pointing to a missing file.
     _remove_files(files)
     return len(tasks) + len(jobs)
 
@@ -131,6 +145,7 @@ async def purge(db: AsyncSession, user: User, task_ids: list[uuid.UUID] | None, 
 
 
 async def purge_expired(db: AsyncSession, now: datetime | None = None, limit: int = 500) -> int:
+    """Permanently delete items of all users that are past the retention time. Commits."""
     cutoff = (ensure_utc(now) or utcnow()) - timedelta(days=settings.trash_retention_days)
     rows = []
     for model in (Task, JobApplication):

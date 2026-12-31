@@ -3,6 +3,8 @@
 The rule engine is always available and explains every point it awards. AI-suggested priorities
 (from the LangGraph enrichment flow) are merged in the task service: a manual override always wins,
 and the rule breakdown is always kept for transparency.
+
+Used by ``services.tasks`` for every task and by the AI pipeline for drafts. No model is called here.
 """
 from __future__ import annotations
 
@@ -18,11 +20,13 @@ from app.core.timeutil import ensure_utc, get_zone
 from app.models.enums import PRIORITY_CODES, PRIORITY_LABELS
 from app.models.task import Category, Task, TaskDependency
 
+# Score needed for each level. Anything below P2_THRESHOLD is P3 (Low).
 MAX_SCORE = 100
 P0_THRESHOLD = 50
 P1_THRESHOLD = 34
 P2_THRESHOLD = 18
 
+# Wording lists, matched as whole words in the title, description and notes.
 STRONG_URGENCY = [
     "urgent", "asap", "as soon as possible", "immediately", "critical", "emergency", "right away",
     "right now", "last chance", "deadline is today", "overdue", "time sensitive", "time-sensitive",
@@ -37,8 +41,10 @@ IMPACT_KEYWORDS = [
     "stakeholder", "investor", "salary", "visa", "renewal", "flight", "contract", "customer",
     "production", "outage",
 ]
+# Tags that count as the user saying "this matters".
 SIGNAL_TAGS = {"important", "vip", "urgent", "critical", "must", "top-priority"}
 
+# Extra impact points for a task linked to a job application, by stage of the application.
 JOB_STAGE_BONUS = {
     "follow_up_required": 2,
     "applied": 1,
@@ -49,6 +55,7 @@ JOB_STAGE_BONUS = {
 
 
 def _has(text: str, words: list[str]) -> bool:
+    # Like \b, but it also works for phrases that contain spaces or hyphens.
     for w in words:
         if re.search(r"(?<![a-z0-9])" + re.escape(w) + r"(?![a-z0-9])", text):
             return True
@@ -63,6 +70,7 @@ def _fmt_hours(hours: float) -> str:
     return f"{int(round(hours / 24))}d"
 
 
+# One line of the score breakdown shown to the user. ``max_points`` is the maximum at normal weight.
 @dataclass
 class PriorityFactor:
     key: str
@@ -81,6 +89,7 @@ class PriorityFactor:
         }
 
 
+# Result of the rule engine. ``factors`` holds the dicts from PriorityFactor.as_dict(), ready to store.
 @dataclass
 class PriorityResult:
     score: int
@@ -96,6 +105,7 @@ def priority_label(priority: int) -> str:
 
 
 def score_to_priority(score: int) -> int:
+    """Turn a 0-100 score into a priority, 0 (Critical) to 3 (Low)."""
     if score >= P0_THRESHOLD:
         return 0
     if score >= P1_THRESHOLD:
@@ -112,6 +122,7 @@ def suggest_due_for(priority: int, now_utc: datetime, tz_name: str) -> tuple[dat
     tz = get_zone(tz_name)
     local = ensure_utc(now_utc).astimezone(tz)
     if priority == 0:
+        # Before 16:00 there is still time today; later than that, suggest tomorrow morning.
         if local.hour < 16:
             target = datetime.combine(local.date(), time(17, 0), tzinfo=tz)
         else:
@@ -141,12 +152,18 @@ def evaluate_priority(
     now: datetime | None = None,
     history: dict | None = None,
 ) -> PriorityResult:
+    """Score a task from 0 to 100 and explain the result. Pure function, no database access.
+
+    Adds up eight factors. ``weights`` are the user's own settings, ``history`` comes from
+    compute_history(), and ``blocks_count``/``open_dependencies`` from dependency_stats().
+    """
     now = ensure_utc(now) or datetime.now(ensure_utc(datetime.now()).tzinfo)
     assert now is not None
     from datetime import timezone
 
     now = now.astimezone(timezone.utc)
     weights = weights or {}
+    # Keep user weights within 0.5-1.5, so that no setting can switch a factor off or let it dominate.
     w_deadline = min(1.5, max(0.5, float(weights.get("deadline", 1.0))))
     w_impact = min(1.5, max(0.5, float(weights.get("impact", 1.0))))
     w_urgency = min(1.5, max(0.5, float(weights.get("urgency", 1.0))))
@@ -234,7 +251,8 @@ def evaluate_priority(
                        "; ".join(impact_bits) if impact_bits else "General task")
     )
 
-    # 5. Dependency leverage
+    # 5. Dependency leverage. Only tasks that wait for this one give points; waiting on others is
+    # just mentioned.
     deps_pts = 0.0
     if blocks_count >= 4:
         deps_pts = 10.0
@@ -262,6 +280,7 @@ def evaluate_priority(
             effort_pts, effort_detail = 1.0, f"About an hour ({estimate_minutes}m)"
         else:
             effort_pts, effort_detail = 0.0, f"Large task ({estimate_minutes}m)"
+        # A big task with a deadline within two days needs an early start.
         if estimate_minutes >= 120 and hours_left is not None and 0 < hours_left <= 48:
             effort_pts = min(5.0, effort_pts + 2.0)
             effort_detail += " — start early before its deadline"
@@ -278,6 +297,7 @@ def evaluate_priority(
     pattern_pts = 0.0
     pattern_detail = "Not enough history yet"
     cat_hist = (history or {}).get(slug) if history else None
+    # Fewer than 3 finished tasks with a due date is too little to call a pattern.
     if cat_hist and cat_hist.get("completed_with_due", 0) >= 3:
         late_rate = cat_hist.get("late_rate", 0.0)
         if late_rate >= 0.6:
@@ -292,6 +312,7 @@ def evaluate_priority(
     score = int(max(0, min(MAX_SCORE, round(raw_score))))
     priority = score_to_priority(score)
 
+    # Name the three strongest factors in the one-line explanation.
     ranked = sorted([f for f in factors if f.points > 0], key=lambda f: -f.points)[:3]
     driver_text = "; ".join(
         f"{f.label.lower()} ({f.points:g}/{f.max_points:g}) — {f.detail[:80]}" for f in ranked
@@ -325,6 +346,7 @@ async def compute_history(db: AsyncSession, user_id: uuid.UUID) -> dict[str, dic
             created_at = ensure_utc(row.created_at)
             if completed_at and created_at:
                 hours = (completed_at - created_at).total_seconds() / 3600.0
+                # A moving average in which later rows count more, not the exact mean.
                 h["avg_hours"] = hours if h["avg_hours"] is None else (h["avg_hours"] + hours) / 2
             if row.due_at:
                 h["completed_with_due"] += 1

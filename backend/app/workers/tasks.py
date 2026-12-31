@@ -1,4 +1,8 @@
-"""Background tasks executed by Celery workers (fresh event loop + engine per task)."""
+"""Background tasks executed by Celery workers (fresh event loop + engine per task).
+
+Each Celery task at the bottom is a small sync wrapper around an async function above it. Imports of
+models and services sit inside the functions, so they only load when a task runs.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -17,6 +21,9 @@ log = get_logger("workers.tasks")
 
 
 def _run(coro):
+    """Run ``coro(db)`` to the end with its own event loop and database engine. Celery tasks are sync, and
+    async database connections cannot be shared between event loops.
+    """
     configure_logging()
 
     async def runner():
@@ -32,6 +39,7 @@ def _run(coro):
 
 
 async def _embed_task(db: AsyncSession, task_id: str) -> bool:
+    """Refresh the search vector of one task. False when it is gone or did not change."""
     from app.models.task import Task
     from app.services.embeddings import index_task
 
@@ -42,6 +50,7 @@ async def _embed_task(db: AsyncSession, task_id: str) -> bool:
 
 
 async def _reindex(db: AsyncSession) -> int:
+    """Refresh the search vectors of up to 2000 tasks and return how many changed."""
     from app.models.task import Task
     from app.models.user import User
     from app.services.embeddings import index_task
@@ -53,11 +62,13 @@ async def _reindex(db: AsyncSession) -> int:
         if owner is None:
             continue
         try:
+            # Unchanged tasks are skipped quickly, by comparing a hash of their text.
             if await index_task(db, t, commit=False):
                 done += 1
         except Exception as exc:  # noqa: BLE001
             log.warning("reindex_task_failed", task_id=str(t.id), error=str(exc)[:200])
             await db.rollback()
+        # Save in batches, so a crash does not lose all the work.
         if done and done % 50 == 0:
             await db.commit()
     await db.commit()
@@ -65,6 +76,7 @@ async def _reindex(db: AsyncSession) -> int:
 
 
 async def _repair_recurrences(db: AsyncSession) -> int:
+    """Create the next occurrence for finished repeating tasks that have none. The scheduler does this too."""
     from app.services.tasks import repair_missing_recurrences
 
     count = await repair_missing_recurrences(db)
@@ -73,6 +85,7 @@ async def _repair_recurrences(db: AsyncSession) -> int:
 
 
 async def _cleanup_usage(db: AsyncSession) -> int:
+    """Delete AI usage logs and read notifications older than 120 days. Unread ones are kept."""
     from datetime import timedelta
 
     from app.models.ai import AIUsageLog
@@ -85,6 +98,7 @@ async def _cleanup_usage(db: AsyncSession) -> int:
     return int(n1 + n2)
 
 
+# Tries again up to two more times, 20 seconds apart, when it fails.
 @celery_app.task(name="taskpilot.embed_task", bind=True, max_retries=2, default_retry_delay=20)
 def embed_task(self, task_id: str) -> bool:
     try:

@@ -1,4 +1,9 @@
-"""LangChain-backed provider adapters (Ollama + OpenAI-compatible + Anthropic + Gemini)."""
+"""LangChain-backed provider adapters (Ollama + OpenAI-compatible + Anthropic + Gemini).
+
+One class, ``ChatModelProvider``, covers all vendors: it builds the right LangChain model, runs it,
+validates structured output and tests the connection. The router (``router.py``) calls it for real work;
+``services/ai_config.py`` calls it for the settings screen.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -20,10 +25,12 @@ from app.llm_providers.base import (
     RuntimeConfig,
 )
 
+# Version header that Anthropic's REST API requires. Only the health check calls that API directly.
 ANTHROPIC_VERSION = "2023-06-01"
 
 
 def _text_of(content: Any) -> str:
+    """Plain text of a model reply. Some models return a list of blocks; only the text blocks are kept."""
     if content is None:
         return ""
     if isinstance(content, str):
@@ -41,6 +48,7 @@ def _text_of(content: Any) -> str:
 
 
 def _extract_json(text: str) -> str:
+    """Cut the JSON part out of a reply that may also have a code fence or extra text around it."""
     text = (text or "").strip()
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*", "", text)
@@ -56,12 +64,14 @@ def _extract_json(text: str) -> str:
 
 
 def _usage_of(raw: Any) -> tuple[int, int]:
+    """Return (prompt tokens, completion tokens). Providers use different names; unknown counts are 0."""
     usage = getattr(raw, "usage_metadata", None) or {}
     if not isinstance(usage, dict):
         usage = {}
     prompt = usage.get("input_tokens") or usage.get("prompt_tokens") or 0
     completion = usage.get("output_tokens") or usage.get("completion_tokens") or 0
     response_meta = getattr(raw, "response_metadata", None) or {}
+    # Ollama's own field names.
     if not prompt and isinstance(response_meta, dict):
         prompt = response_meta.get("prompt_eval_count") or 0
     if not completion and isinstance(response_meta, dict):
@@ -70,6 +80,11 @@ def _usage_of(raw: Any) -> tuple[int, int]:
 
 
 def classify_exception(exc: BaseException, provider: str) -> ProviderError:
+    """Turn any exception into a ProviderError with a ``kind`` and a retry hint.
+
+    Each vendor library has its own exception classes, so this looks at the status code, the class name and
+    the message instead of importing them all. The order matters: the first match wins.
+    """
     if isinstance(exc, ProviderError):
         return exc
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException)):
@@ -77,10 +92,12 @@ def classify_exception(exc: BaseException, provider: str) -> ProviderError:
     name = type(exc).__name__.lower()
     status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
     msg = str(exc)[:400] or type(exc).__name__
+    # Wrong key or missing model: a retry gives the same answer, so these are not retryable.
     if status in (401, 403) or "authentication" in name or "permissiondenied" in name or "unauthorized" in msg.lower():
         return ProviderError(f"Authentication failed: {msg}", kind="auth", retryable=False, provider=provider, status_code=status)
     if status == 404 or "notfound" in name or "model_not_found" in msg.lower() or "does not exist" in msg.lower():
         return ProviderError(f"Model or endpoint not found: {msg}", kind="model_missing", retryable=False, provider=provider, status_code=status)
+    # Temporary problems (rate limit, server error, connection) are worth another try.
     if status == 429 or "ratelimit" in name or "resourceexhausted" in name or "rate limit" in msg.lower():
         return ProviderError(f"Rate limited: {msg}", kind="rate_limit", retryable=True, provider=provider, status_code=status)
     if isinstance(exc, ValidationError) or "parsing" in name or "outputparser" in name:
@@ -97,10 +114,12 @@ def classify_exception(exc: BaseException, provider: str) -> ProviderError:
 
 
 def model_available(model: str | None, models: list[str]) -> bool:
+    """True when the model is in the provider's list. An empty list means we cannot tell, so assume yes."""
     if not model or not models:
         return True
     if model in models:
         return True
+    # Ollama lists names with a tag ("llama3:latest"), so a name without a tag matches any tag.
     if ":" not in model:
         return any(m.split(":")[0] == model for m in models)
     return False
@@ -115,6 +134,11 @@ class ChatModelProvider(BaseLLMProvider):
 
     # ------------------------------------------------------------------ model builders
     def _build_model(self, *, temperature: float, max_tokens: int, timeout: float):
+        """Create the LangChain client for the configured provider. Raises ProviderError if a key or model is missing.
+
+        Each library is imported only when needed. ``max_retries=0`` everywhere: the router does the retries,
+        and retries inside the library would break its time budget.
+        """
         cfg = self.cfg
         if cfg.provider == "ollama":
             from langchain_ollama import ChatOllama
@@ -128,11 +152,14 @@ class ChatModelProvider(BaseLLMProvider):
                 validate_model_on_init=False,
                 client_kwargs={"timeout": timeout},
             )
+            # Switch off the model's thinking step for faster answers. The second call covers a version that
+            # rejects the option.
             try:
                 return ChatOllama(**kwargs, reasoning=False)
             except Exception:
                 return ChatOllama(**kwargs)
 
+        # These all speak the OpenAI API and differ only in base URL and key.
         if cfg.provider in {"openai", "groq", "openrouter", "nvidia", "custom"}:
             from langchain_openai import ChatOpenAI
 
@@ -140,6 +167,7 @@ class ChatModelProvider(BaseLLMProvider):
                 raise ProviderError("No model configured.", kind="invalid_request", retryable=False, provider=cfg.provider)
             base_url = (cfg.base_url or "").rstrip("/") or None
             headers: dict[str, str] = {}
+            # OpenRouter uses these headers to identify the calling app.
             if cfg.provider == "openrouter":
                 headers = {"HTTP-Referer": "http://localhost:3000", "X-Title": "TaskPilot AI"}
             if cfg.provider == "nvidia":
@@ -147,6 +175,7 @@ class ChatModelProvider(BaseLLMProvider):
                 max_tokens = max(max_tokens, 4096)
             return ChatOpenAI(
                 model=cfg.model,
+                # The client needs some value, but a local OpenAI-compatible server may not use a key.
                 api_key=cfg.api_key or "not-needed",
                 base_url=base_url,
                 temperature=temperature,
@@ -196,6 +225,10 @@ class ChatModelProvider(BaseLLMProvider):
         max_tokens: int | None = None,
         timeout: float | None = None,
     ) -> LLMResult:
+        """Call the model once and return its answer; with ``schema`` the answer is validated JSON.
+
+        Every failure is raised as ProviderError, so the router only has one error type to handle.
+        """
         from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
         cfg = self.cfg
@@ -204,6 +237,7 @@ class ChatModelProvider(BaseLLMProvider):
         max_tok = int(max_tokens or cfg.max_tokens)
         call_timeout = float(timeout or cfg.timeout_seconds)
 
+        # Convert our simple messages into LangChain's classes.
         lc_messages = []
         for m in messages:
             if m.role == "system":
@@ -216,6 +250,7 @@ class ChatModelProvider(BaseLLMProvider):
         try:
             model = self._build_model(temperature=temp, max_tokens=max_tok, timeout=call_timeout)
             if schema is not None:
+                # The library has its own timeout. This outer one, 5 seconds longer, is a safety net if it hangs.
                 parsed, raw, used_schema = await asyncio.wait_for(
                     self._run_structured(model, lc_messages, schema, max_tok, temp, call_timeout),
                     timeout=call_timeout + 5,
@@ -241,10 +276,15 @@ class ChatModelProvider(BaseLLMProvider):
             raise classify_exception(exc, cfg.provider) from exc
 
     async def _run_structured(self, model, lc_messages, schema: type[BaseModel], max_tok: int, temp: float, timeout: float):
+        """Ask for output that matches ``schema``. Returns (parsed, raw message, "structured" or "repair").
+
+        The design: if the first answer does not validate, ask the model once more, then raise a validation error.
+        """
         kwargs: dict[str, Any] = {"include_raw": True}
         if self.cfg.provider == "ollama":
             kwargs["method"] = "json_schema"
         try:
+            # include_raw keeps the original reply, needed for token counts and for the repair step.
             structured = model.with_structured_output(schema, **kwargs)
         except TypeError:
             kwargs.pop("method", None)
@@ -253,6 +293,7 @@ class ChatModelProvider(BaseLLMProvider):
         parsed = None
         raw = None
         error: Any = None
+        # With include_raw the result is a dict with parsed, raw and parsing_error.
         if isinstance(result, dict):
             parsed = result.get("parsed")
             raw = result.get("raw")
@@ -302,6 +343,7 @@ class ChatModelProvider(BaseLLMProvider):
 
     # ------------------------------------------------------------------ health & models
     def _cloud_ready_error(self) -> HealthResult | None:
+        """Report a missing key or base URL before making a network call. None means ready to test."""
         info_requires_key = self.cfg.provider in {"openai", "gemini", "anthropic", "groq", "openrouter", "nvidia"}
         if info_requires_key and not self.cfg.api_key:
             return HealthResult(ok=False, status="unconfigured", detail="Add an API key to use this provider.")
@@ -310,8 +352,13 @@ class ChatModelProvider(BaseLLMProvider):
         return None
 
     async def health(self) -> HealthResult:
+        """Test the provider without running the model: list its models and look for the chosen one.
+
+        This costs no tokens. It never raises; problems are returned as a status and a readable detail.
+        """
         started = time.perf_counter()
         cfg = self.cfg
+        # Short timeouts, because the settings screen waits for this.
         timeout = httpx.Timeout(6.0, connect=3.0)
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
@@ -349,6 +396,7 @@ class ChatModelProvider(BaseLLMProvider):
                     if resp.status_code in (401, 403):
                         return HealthResult(False, "auth_error", "The API key was rejected.", latency)
                     if resp.status_code == 404:
+                        # Some compatible servers have no model list. The server answered, so count it as usable.
                         return HealthResult(True, "degraded", "Endpoint reachable, but /models is not available to verify the key.", latency)
                     if resp.status_code == 429:
                         return HealthResult(False, "degraded", "Rate limited by the provider right now.", latency)
@@ -385,6 +433,7 @@ class ChatModelProvider(BaseLLMProvider):
                         if models and not model_available(cfg.model, models):
                             return HealthResult(False, "model_missing", f"'{cfg.model}' is not available for this key.", latency, models)
                         return HealthResult(True, "healthy", f"Gemini reachable · {len(models)} model(s).", latency, models)
+                    # Gemini answers 400 for an invalid key, so it is treated as a key problem here.
                     if resp.status_code in (400, 401, 403):
                         return HealthResult(False, "auth_error", "The API key was rejected.", latency)
                     return HealthResult(False, "unavailable", f"Gemini returned HTTP {resp.status_code}.", latency)

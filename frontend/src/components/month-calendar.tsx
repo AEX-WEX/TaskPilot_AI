@@ -1,5 +1,10 @@
 "use client";
 
+/**
+ * Month view of tasks by due date. Used by the calendar page and by the calendar mode of TaskWorkspace.
+ * It gets the tasks from its parent and loads nothing itself. Days are in the browser's time zone.
+ */
+
 import * as React from "react";
 import {
   addMonths,
@@ -19,10 +24,12 @@ import { cn, priorityMeta } from "@/lib/utils";
 import { WEEKDAYS } from "@/lib/constants";
 import { Button } from "@/components/ui";
 
+/** Local date as text, used to match tasks to days. */
 function dayKey(d: Date): string {
   return format(d, "yyyy-MM-dd");
 }
 
+/** `initialMonth` sets the first month shown (the tests use it to be independent of today's date). */
 export function MonthCalendar({
   tasks,
   onOpenTask,
@@ -36,12 +43,14 @@ export function MonthCalendar({
 }) {
   const [month, setMonth] = React.useState<Date>(() => startOfMonth(initialMonth ?? new Date()));
 
+  // Whole weeks, Sunday first, so days of the previous and next month fill the gaps.
   const days = React.useMemo(() => {
     const start = startOfWeek(startOfMonth(month), { weekStartsOn: 0 });
     const end = endOfWeek(endOfMonth(month), { weekStartsOn: 0 });
     return eachDayOfInterval({ start, end });
   }, [month]);
 
+  // Tasks by day. Inside a day, higher priority first, then earlier time.
   const byDay = React.useMemo(() => {
     const map = new Map<string, Task[]>();
     for (const t of tasks) {
@@ -65,6 +74,7 @@ export function MonthCalendar({
 
   return (
     <div className={cn("card overflow-hidden", className)}>
+      {/* Month name and navigation */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
         <div className="flex items-center gap-2">
           <h2 className="font-display text-[22px] leading-none tracking-[-0.01em] text-ink">{format(month, "MMMM yyyy")}</h2>
@@ -93,6 +103,7 @@ export function MonthCalendar({
         </div>
       </div>
 
+      {/* Weekday names */}
       <div className="grid grid-cols-7 border-b border-line bg-surface-2/50">
         {WEEKDAYS.map((d) => (
           <div key={d} className="eyebrow !mb-0 px-2 py-2 text-center !text-[10px]">
@@ -101,6 +112,7 @@ export function MonthCalendar({
         ))}
       </div>
 
+      {/* Days, each with up to 3 tasks */}
       <div className="grid grid-cols-7">
         {days.map((day) => {
           const key = dayKey(day);
@@ -154,6 +166,7 @@ export function MonthCalendar({
         })}
       </div>
 
+      {/* Tasks without a due date can't be placed, so say how many are missing */}
       {undated > 0 ? (
         <div className="border-t border-line bg-surface-2/40 px-4 py-2 text-[12px] text-muted">
           {undated} task{undated === 1 ? "" : "s"} in this view have no due date, so they don&apos;t appear on the calendar.

@@ -1,4 +1,9 @@
-"""LangGraph assistant: capture, query, chat, plan approval (interrupt/resume) and email drafting."""
+"""LangGraph assistant: capture, query, chat, plan approval (interrupt/resume) and email drafting.
+
+Runs the real graph with the built-in rules (no model). Main rule: a plan or a task from chat changes
+nothing until the user approves it through ``/resume``. Quick capture is the exception and saves at once.
+Tests with a fake model are in ``test_chat_changes.py``.
+"""
 from __future__ import annotations
 
 from tests.conftest import _make_client, signup
@@ -7,22 +12,26 @@ API = "/api/v1"
 
 
 async def _tasks(client, view: str = "all", **params):
+    """Tasks shown in one view of the task list."""
     res = await client.get(f"{API}/tasks", params={"view": view, **params})
     assert res.status_code == 200, res.text
     return res.json()["items"]
 
 
 async def _new_conversation(client) -> str:
+    """Start an empty conversation and return its id."""
     res = await client.post(f"{API}/assistant/conversations", json={})
     assert res.status_code == 201, res.text
     return res.json()["id"]
 
 
 async def _say(client, cid: str, text: str, tz: str = "UTC"):
+    """Send one chat message and return the raw response."""
     return await client.post(f"{API}/assistant/conversations/{cid}/messages", json={"content": text, "timezone": tz})
 
 
 async def test_quick_capture_creates_structured_tasks(client, user):
+    # Four actions in one sentence, one with a relative wait and one with a relative date.
     text = (
         "Send my resume to the recruiter, follow up with HR after three days, "
         "prepare for the Python interview tomorrow, and complete the RAG project."
@@ -236,6 +245,7 @@ async def test_plan_with_edit_removals_only_applies_selected_actions(client, use
     pending = body["pending_approval"]
     assert pending is not None
     actions = pending["actions"]
+    # Actions are identified by their position in the proposal.
     indices = {a.get("task_id"): i for i, a in enumerate(actions) if a["type"] == "update_task"}
     assert t1["id"] in indices and t2["id"] in indices, actions
 

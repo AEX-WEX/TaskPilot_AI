@@ -1,3 +1,8 @@
+"""Shared types for AI model access: messages, settings, results, errors and the provider interface.
+
+``providers.py`` implements the interface and ``router.py`` uses these types to pick providers and
+handle failures. Nothing here depends on a specific vendor.
+"""
 from __future__ import annotations
 
 import uuid
@@ -12,6 +17,8 @@ class LLMMessage:
     content: str
 
 
+# Everything needed to call one provider: the user's saved settings merged with the defaults.
+# api_key is in plain text here, so never log or return this object.
 @dataclass
 class RuntimeConfig:
     provider: str
@@ -23,10 +30,13 @@ class RuntimeConfig:
     max_tokens: int = 1200
     enabled: bool = True
     is_local: bool = False
+    # Default model name, shown in the settings screen.
     suggested_model: str | None = None
     config_id: uuid.UUID | None = None
 
 
+# One model answer. parsed is only set when a schema was requested; fallback_used and attempts are
+# filled in by the router.
 @dataclass
 class LLMResult:
     text: str = ""
@@ -40,6 +50,7 @@ class LLMResult:
     attempts: int = 1
 
 
+# Result of a connection test, shown in the settings screen.
 @dataclass
 class HealthResult:
     ok: bool
@@ -49,6 +60,8 @@ class HealthResult:
     models: list[str] = field(default_factory=list)
 
 
+# One failed call. kind is a short category (timeout, auth, rate_limit, ...) and retryable tells the
+# router whether trying the same provider again can help.
 class ProviderError(Exception):
     def __init__(
         self,
@@ -67,6 +80,7 @@ class ProviderError(Exception):
         self.status_code = status_code
 
     def as_dict(self) -> dict:
+        """Plain dict for the error list of ProviderChainError. The message is cut to keep it small."""
         return {
             "provider": self.provider,
             "kind": self.kind,
@@ -76,8 +90,11 @@ class ProviderError(Exception):
         }
 
 
+# Every provider failed, or none is enabled. Callers catch this and use the built-in rules instead,
+# so the app keeps working without AI.
 class ProviderChainError(Exception):
     def __init__(self, errors: list[dict]) -> None:
+        # One entry per failed attempt, in order.
         self.errors = errors
         summary = "; ".join(f"{e.get('provider')}: {e.get('message')}" for e in errors[-3:]) or "no providers configured"
         super().__init__(summary)
@@ -102,10 +119,15 @@ class BaseLLMProvider(ABC):
         max_tokens: int | None = None,
         timeout: float | None = None,
     ) -> LLMResult:
+        """Send messages and return the answer. With ``schema`` the result also has a validated ``parsed``.
+
+        Raises ProviderError on failure.
+        """
         raise NotImplementedError
 
     @abstractmethod
     async def health(self) -> HealthResult:
+        """Check that the provider is reachable and has the chosen model. Reports problems, does not raise."""
         raise NotImplementedError
 
     async def list_models(self) -> list[str]:

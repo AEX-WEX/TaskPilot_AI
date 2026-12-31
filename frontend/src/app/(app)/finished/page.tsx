@@ -1,3 +1,7 @@
+/**
+ * Finished page (/finished): completed tasks, which can be restored from here.
+ * The list, search, bulk actions and view modes all live in TaskWorkspace; this page only picks the view.
+ */
 "use client";
 
 import { TaskWorkspace } from "@/components/task-workspace";

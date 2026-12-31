@@ -1,8 +1,13 @@
+// Next.js settings: the proxy to the backend, a longer timeout for slow AI replies, and the Docker build output.
+
 import type { NextConfig } from "next";
 
+// Address of FastAPI as seen from the Next server, not from the browser. `next build` stores the rewrite below
+// in its output, so a Docker image must get this value at build time (see the Dockerfile).
 const BACKEND_URL = (process.env.BACKEND_URL || "http://127.0.0.1:8080").replace(/\/$/, "");
 
 const nextConfig: NextConfig = {
+  // Builds a small self-contained server, which the Docker image runs.
   output: "standalone",
   reactStrictMode: true,
   poweredByHeader: false,

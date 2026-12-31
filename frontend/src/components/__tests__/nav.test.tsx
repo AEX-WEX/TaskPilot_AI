@@ -1,3 +1,5 @@
+// Tests that the menu state in stores/ui.ts is saved in localStorage and read back.
+
 import { beforeEach, expect, it } from "vitest";
 import { useUI } from "@/stores/ui";
 
@@ -9,6 +11,7 @@ beforeEach(() => {
 it("remembers the folded menu and closed groups", () => {
   useUI.getState().setNavFolded(true);
   useUI.getState().toggleGroup("jobs");
+  // Back to the defaults, like a page reload, before loading what was saved.
   useUI.setState({ navFolded: false, closedGroups: [] });
   useUI.getState().loadNav();
   expect(useUI.getState()).toMatchObject({ navFolded: true, closedGroups: ["jobs"] });

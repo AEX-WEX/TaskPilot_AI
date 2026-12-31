@@ -1,3 +1,8 @@
+"""All database tables in one import.
+
+Importing this package registers every model on ``Base.metadata``. Alembic (migrations/env.py)
+needs that to see the whole schema, so a new model file must be imported here.
+"""
 from app.models.ai import AIUsageLog, AssistantConversation, AssistantMessage
 from app.models.base import Base
 from app.models.job import EmailDraft, GmailCredential, JobApplication, JobApplicationEvent

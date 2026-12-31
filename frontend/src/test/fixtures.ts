@@ -1,5 +1,8 @@
+// Shared test data for the component tests.
+
 import type { Task } from "@/lib/types";
 
+/** A complete open P2 task without a due date. Pass only the fields that matter for the test. */
 export function makeTask(overrides: Partial<Task> = {}): Task {
   const now = new Date().toISOString();
   return {

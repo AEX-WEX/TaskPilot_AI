@@ -1,5 +1,12 @@
 "use client";
 
+/**
+ * Side sheet with the details of one job application: stage, dates, resume, email drafts, notes and timeline.
+ * Key rule: an email is never sent without the user. The draft editor opens a second dialog where the user must tick
+ * "I've reviewed..." first.
+ * No page imports this component at the moment; the jobs page has its own sheet (JobSheet in app/(app)/jobs/page.tsx).
+ */
+
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -33,6 +40,7 @@ import { cn, formatDue, formatDueShort, fromDateTimeLocal, relativeTime, toDateT
 import { Badge, Button, ErrorState, Field, Input, Label, Select, Skeleton, Textarea } from "@/components/ui";
 import { ConfirmDialog, Menu, Modal, Sheet } from "@/components/ui/overlays";
 
+// Allows only the badge colours used for stages; anything else falls back to "slate".
 const TONE_TO_BADGE: Record<string, "slate" | "amber" | "pine" | "orange" | "aster"> = {
   slate: "slate",
   amber: "amber",
@@ -56,10 +64,12 @@ function draftStatusTone(status: string): "slate" | "pine" | "amber" {
   return "amber";
 }
 
+/** A draft as plain text, for pasting into another email program. */
 function draftToClipboard(d: Pick<EmailDraft, "to_email" | "subject" | "body">): string {
   return `To: ${d.to_email || ""}\nSubject: ${d.subject}\n\n${d.body}`;
 }
 
+/** Copies text and shows a toast. Browsers can refuse clipboard access, so the error tells the user to copy by hand. */
 async function copyText(text: string, okMessage = "Copied to clipboard.") {
   try {
     await navigator.clipboard.writeText(text);
@@ -73,6 +83,10 @@ async function copyText(text: string, okMessage = "Copied to clipboard.") {
 // Draft editor + explicit send approval
 // ---------------------------------------------------------------------------
 
+/**
+ * Editor for one draft (`draft` null = closed), plus the "Send this email now?" and delete dialogs.
+ * `onChanged` runs after a save so the parent can reload the drafts.
+ */
 function DraftEditorModal({ draft, onClose, onChanged }: { draft: EmailDraft | null; onClose: () => void; onChanged: () => void }) {
   const qc = useQueryClient();
   const refresh = useRefreshTasks();
@@ -81,6 +95,7 @@ function DraftEditorModal({ draft, onClose, onChanged }: { draft: EmailDraft | n
   const [subject, setSubject] = React.useState("");
   const [body, setBody] = React.useState("");
   const [saving, setSaving] = React.useState(false);
+  // The next group is for the send dialog: open, tick box, request running, and the error of the last try.
   const [sendOpen, setSendOpen] = React.useState(false);
   const [reviewed, setReviewed] = React.useState(false);
   const [sending, setSending] = React.useState(false);
@@ -89,6 +104,7 @@ function DraftEditorModal({ draft, onClose, onChanged }: { draft: EmailDraft | n
   const [deleting, setDeleting] = React.useState(false);
   const current = draft;
 
+  // Fill the fields when another draft is opened. It depends on the id only, so a refetch of the same draft keeps the user's edits.
   React.useEffect(() => {
     if (draft) {
       setTo(draft.to_email ?? "");
@@ -105,11 +121,14 @@ function DraftEditorModal({ draft, onClose, onChanged }: { draft: EmailDraft | n
     return <Modal open={false} onOpenChange={() => undefined} />;
   }
 
+  // `dirty` = the text differs from the saved draft. It enables "Save draft" and makes "Send" save first.
   const dirty = to.trim() !== (current.to_email ?? "") || subject !== current.subject || body !== current.body;
+  // An empty recipient is fine for a draft. openSend requires one.
   const emailValid = !to.trim() || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to.trim());
   const purposeLabel = DRAFT_PURPOSES.find((p) => p.value === current.purpose)?.label ?? (current.purpose || "Email");
   const alreadySent = current.status === "sent";
 
+  /** Saves the draft. Returns the saved draft, or null if a check or the request failed. */
   async function save(): Promise<EmailDraft | null> {
     if (!subject.trim()) {
       toast.error("Add a subject before saving.");
@@ -136,6 +155,10 @@ function DraftEditorModal({ draft, onClose, onChanged }: { draft: EmailDraft | n
     }
   }
 
+  /**
+   * Step 1 of sending: check the fields and save open edits, then show the confirmation dialog.
+   * Saving first matters, because the server sends the stored draft and not the text on screen.
+   */
   async function openSend() {
     setSendError(null);
     setReviewed(false);
@@ -158,6 +181,7 @@ function DraftEditorModal({ draft, onClose, onChanged }: { draft: EmailDraft | n
     setSendOpen(true);
   }
 
+  /** Step 2: really send the email through the user's Gmail. Also marks a task linked to the draft as done. */
   async function confirmSend() {
     if (!reviewed || sending) return;
     setSending(true);
@@ -171,6 +195,7 @@ function DraftEditorModal({ draft, onClose, onChanged }: { draft: EmailDraft | n
       setSendOpen(false);
       onClose();
     } catch (err) {
+      // The code tells the dialog why it failed, e.g. "gmail_not_connected" offers a copy button instead.
       const code = err instanceof ApiError ? err.code : undefined;
       setSendError({ message: errorMessage(err), code });
     } finally {
@@ -193,6 +218,7 @@ function DraftEditorModal({ draft, onClose, onChanged }: { draft: EmailDraft | n
     }
   }
 
+  // The z-index values stack the dialogs: sheet, then draft editor, then send confirmation.
   return (
     <>
       <Modal
@@ -224,6 +250,7 @@ function DraftEditorModal({ draft, onClose, onChanged }: { draft: EmailDraft | n
           </>
         }
       >
+        {/* Status of the draft, then recipient, subject and text */}
         <div className="space-y-3">
           {current.status === "sent" ? (
             <div className="flex items-center gap-2 rounded-xl border border-pine/30 bg-pine-soft/50 px-3 py-2 text-[12.5px] text-pine">
@@ -286,6 +313,7 @@ function DraftEditorModal({ draft, onClose, onChanged }: { draft: EmailDraft | n
         }
       >
         <div className="space-y-3">
+          {/* Gmail is not connected: sending can't work, copying still can */}
           {gmail.data && !gmail.data.connected ? (
             <div className="flex items-start gap-2 rounded-xl border border-amber/35 bg-amber-soft/50 px-3 py-2.5 text-[12.5px] leading-snug text-ink-2">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber" />
@@ -296,6 +324,7 @@ function DraftEditorModal({ draft, onClose, onChanged }: { draft: EmailDraft | n
             </div>
           ) : null}
 
+          {/* What will be sent */}
           <dl className="grid grid-cols-[72px_minmax(0,1fr)] gap-x-3 gap-y-1.5 rounded-xl border border-line bg-surface-2/50 px-3 py-2.5 text-[13px]">
             <dt className="text-muted">From</dt>
             <dd className="truncate font-medium text-ink">{gmail.data?.connected && gmail.data.email ? gmail.data.email : "Your connected Gmail account"}</dd>
@@ -309,6 +338,7 @@ function DraftEditorModal({ draft, onClose, onChanged }: { draft: EmailDraft | n
             {body}
           </div>
 
+          {/* Error of the last try */}
           {sendError ? (
             <div className="rounded-xl border border-danger/30 bg-danger/5 px-3 py-2.5 text-[12.5px] leading-snug text-danger">
               <div className="font-medium">{sendError.message}</div>
@@ -325,6 +355,7 @@ function DraftEditorModal({ draft, onClose, onChanged }: { draft: EmailDraft | n
             </div>
           ) : null}
 
+          {/* The send button stays disabled until this is ticked */}
           <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-line px-3 py-2.5 text-[13px] text-ink">
             <input type="checkbox" checked={reviewed} onChange={(e) => setReviewed(e.target.checked)} className="mt-0.5 h-4 w-4 accent-[#D9482B]" />
             <span>
@@ -351,6 +382,7 @@ function DraftEditorModal({ draft, onClose, onChanged }: { draft: EmailDraft | n
 // Job detail sheet
 // ---------------------------------------------------------------------------
 
+/** Content of the sheet. Mounted with key={jobId}, so another job always starts with fresh state. */
 function JobDetailInner({ jobId, onClose, onDeleted }: { jobId: string; onClose: () => void; onDeleted?: () => void }) {
   const qc = useQueryClient();
   const refresh = useRefreshTasks();
@@ -359,6 +391,7 @@ function JobDetailInner({ jobId, onClose, onDeleted }: { jobId: string; onClose:
   const drafts = useDrafts({ job_id: jobId });
   const resumeRef = React.useRef<HTMLInputElement>(null);
 
+  // Local copies of the editable fields, so typing doesn't wait for the server.
   const [stageBusy, setStageBusy] = React.useState(false);
   const [noteText, setNoteText] = React.useState("");
   const [addingNote, setAddingNote] = React.useState(false);
@@ -369,6 +402,7 @@ function JobDetailInner({ jobId, onClose, onDeleted }: { jobId: string; onClose:
   const [interview, setInterview] = React.useState("");
   const [applied, setApplied] = React.useState("");
   const [uploading, setUploading] = React.useState(false);
+  // Settings for the next generated draft.
   const [purpose, setPurpose] = React.useState("follow_up");
   const [tone, setTone] = React.useState("professional");
   const [instructions, setInstructions] = React.useState("");
@@ -377,6 +411,7 @@ function JobDetailInner({ jobId, onClose, onDeleted }: { jobId: string; onClose:
   const [confirmDelete, setConfirmDelete] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
 
+  // Copy the job into the fields only once per job. Later refetches must not overwrite what the user is typing.
   const loadedId = React.useRef<string | null>(null);
   React.useEffect(() => {
     if (job && loadedId.current !== job.id) {
@@ -395,6 +430,7 @@ function JobDetailInner({ jobId, onClose, onDeleted }: { jobId: string; onClose:
     }
   }, [job]);
 
+  /** Reloads this job and every job list. */
   async function invalidateJob() {
     await Promise.all([
       qc.invalidateQueries({ queryKey: ["job", jobId] }),
@@ -402,6 +438,7 @@ function JobDetailInner({ jobId, onClose, onDeleted }: { jobId: string; onClose:
     ]);
   }
 
+  /** Moves the job to another stage. The backend also logs it on the timeline and can set dates and reminders. */
   async function changeStage(stage: string) {
     if (!job || stage === job.stage) return;
     setStageBusy(true);
@@ -418,6 +455,7 @@ function JobDetailInner({ jobId, onClose, onDeleted }: { jobId: string; onClose:
     }
   }
 
+  /** Saves some fields of the job. Errors are shown as a toast here and not passed on to the caller. */
   async function patchJob(body: Record<string, unknown>, okMessage?: string) {
     try {
       const updated = await api.patch<JobApplication>(`/jobs/${jobId}`, body);
@@ -426,6 +464,7 @@ function JobDetailInner({ jobId, onClose, onDeleted }: { jobId: string; onClose:
       if (okMessage) toast.success(okMessage);
     } catch (err) {
       toast.error(errorMessage(err));
+      // Reload so the screen shows what is really stored.
       await invalidateJob();
     }
   }
@@ -439,6 +478,7 @@ function JobDetailInner({ jobId, onClose, onDeleted }: { jobId: string; onClose:
     toast.success("Notes saved.");
   }
 
+  /** Adds a note to the timeline. This is separate from the "Notes" field, which is one text that can be edited. */
   async function addNote(e?: React.FormEvent) {
     e?.preventDefault();
     const value = noteText.trim();
@@ -471,6 +511,7 @@ function JobDetailInner({ jobId, onClose, onDeleted }: { jobId: string; onClose:
     }
   }
 
+  /** Asks the backend to write a draft and opens it in the editor. Nothing is sent. */
   async function generateDraft() {
     setGenerating(true);
     try {
@@ -500,6 +541,7 @@ function JobDetailInner({ jobId, onClose, onDeleted }: { jobId: string; onClose:
     }
   }
 
+  /** Deletes the application, then tells the parent and closes the sheet. */
   async function removeJob() {
     setDeleting(true);
     try {
@@ -517,6 +559,7 @@ function JobDetailInner({ jobId, onClose, onDeleted }: { jobId: string; onClose:
     }
   }
 
+  // Loading and error states. The close button must work in both.
   if (jobQuery.isLoading || !job) {
     return (
       <>
@@ -662,6 +705,7 @@ function JobDetailInner({ jobId, onClose, onDeleted }: { jobId: string; onClose:
           </div>
         </section>
 
+        {/* Location, link and origin */}
         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-muted">
           {job.location ? (
             <span className="inline-flex items-center gap-1">
@@ -694,6 +738,7 @@ function JobDetailInner({ jobId, onClose, onDeleted }: { jobId: string; onClose:
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];
+              // Clearing the input lets the user pick the same file again.
               e.target.value = "";
               if (f) void uploadResume(f);
             }}
@@ -720,6 +765,7 @@ function JobDetailInner({ jobId, onClose, onDeleted }: { jobId: string; onClose:
             <span className="mono text-[10.5px] text-muted">{draftList.length} saved</span>
           </div>
 
+          {/* Purpose, tone and instructions for a new draft */}
           <div className="rounded-2xl border border-line bg-surface-2/50 p-3">
             <div className="grid grid-cols-2 gap-2">
               <div>
@@ -759,6 +805,7 @@ function JobDetailInner({ jobId, onClose, onDeleted }: { jobId: string; onClose:
             </div>
           </div>
 
+          {/* Saved drafts */}
           {drafts.isLoading ? (
             <div className="mt-2 space-y-1.5">
               <Skeleton className="h-14 rounded-xl" />

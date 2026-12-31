@@ -1,5 +1,8 @@
 """add streak_state to tasks
 
+Holds the streak of a repeating task before the current occurrence, see app.services.recurrence.
+Existing tasks keep null, which means no streak yet.
+
 Revision ID: e3f5b9c4a120
 Revises: d0a782be13ac
 """

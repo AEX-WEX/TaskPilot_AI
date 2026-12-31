@@ -1,3 +1,6 @@
+// Tests one row in a task list: what it shows for each kind of task, and what its buttons do.
+// Task actions are mocked, so nothing is sent to a server.
+
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import * as Tooltip from "@radix-ui/react-tooltip";
@@ -7,6 +10,7 @@ import { doneMessage } from "@/lib/utils";
 import { useUI } from "@/stores/ui";
 import { makeTask } from "@/test/fixtures";
 
+// Records every useTaskAction call. The row creates its actions in a set order, so tests find them by position.
 const mocks = vi.hoisted(() => {
   const calls: { mutate: ReturnType<typeof vi.fn>; mutateAsync: ReturnType<typeof vi.fn>; options: Record<string, unknown> }[] = [];
   return {
@@ -26,11 +30,13 @@ vi.mock("@/lib/hooks", () => ({
 
 vi.mock("@/lib/trash", () => ({ useTrashedToast: () => vi.fn() }));
 
+/** Rows use tooltips, which need this provider. */
 function renderRow(ui: React.ReactElement) {
   return render(<Tooltip.Provider delayDuration={0}>{ui}</Tooltip.Provider>);
 }
 
 beforeEach(() => {
+  // Empty the same array instead of replacing it: the mock above keeps pushing to it.
   mocks.calls.length = 0;
   useUI.setState({ selectedTaskId: null });
 });
@@ -87,6 +93,7 @@ describe("TaskRow", () => {
     expect(screen.getByText("Overdue ·", { exact: false })).toBeInTheDocument();
     expect(screen.getByText("#launch")).toBeInTheDocument();
     expect(screen.getByText("#q3")).toBeInTheDocument();
+    // Only three tags are shown; the rest become "+1".
     expect(screen.queryByText("#urgent-ish")).not.toBeInTheDocument();
     expect(screen.getByText("+1")).toBeInTheDocument();
     expect(screen.getByText("1/3")).toBeInTheDocument();
@@ -126,6 +133,7 @@ describe("TaskRow", () => {
     expect(checkbox).toHaveAttribute("aria-checked", "false");
     await userEvent.click(checkbox);
     expect(onToggleSelect).toHaveBeenCalledWith("task-open", false);
+    // Ticking the checkbox must not open another task or close this one.
     expect(useUI.getState().selectedTaskId).toBe("task-open");
   });
 

@@ -8,6 +8,14 @@ Design rules
   phrase it cites appears verbatim in the user's message (validated by our own parser). Anything
   else becomes a clearly labelled suggestion (``suggested_due_at``).
 * Dependencies are resolved to real task ids from the user's own rows only.
+
+The deadline rule is about capture. In a plan the model may propose dates, because the user approves them.
+
+Who uses it: run_capture is the whole quick-capture flow (app/api/routes/assistant.py). The chat graph
+(app/graphs/task_graph.py) uses detect_intent, extract_drafts, sanitize_plan and execute_plan_actions, and
+asks the user for approval between the last two. app/services/email.py and jobs.py use the email and
+job-description parts. A "draft" is a plain dict for a task that is not saved yet; its shape is in
+``_det_to_draft``.
 """
 from __future__ import annotations
 
@@ -52,12 +60,14 @@ from app.services.priority import evaluate_priority
 log = get_logger("agents.pipeline")
 
 FOLLOW_UP_RE = re.compile(r"\b(follow[\s-]?up|follow up with|check in with|chase|ping|circle back|touch base)\b", re.I)
+# Matches only when the whole message is a greeting or a help request.
 GREETING_RE = re.compile(
     r"^\s*(hi|hello|hey|yo|hiya|howdy|good (morning|afternoon|evening)|thanks|thank you|thx|cheers|bye|goodbye|"
     r"who are you|what can you do|what do you do|help|help me|how does this work)"
     r"(?:\s+(?:there|again|everyone|team|pilot|friend|buddy))?\b[\s!,.?]*$",
     re.I,
 )
+# A writing verb followed closely by "email", "message" or similar, in the same sentence.
 EMAIL_INTENT_RE = re.compile(
     r"\b(draft|write|compose|generate|create|make|prepare)\b[^.?!\n]{0,48}\b(e-?mail|mail|message|reply|note)\b",
     re.I,
@@ -71,17 +81,21 @@ PLAN_INTENT_RE = re.compile(
     r"order my (tasks|day)|day plan|weekly plan|plan my)\b",
     re.I,
 )
+# A message that starts like a question, or asks to list or show something.
 QUERY_START_RE = re.compile(
     r"^\s*(what|what's|whats|which|when|where|who|how many|how much|list|show|find|do i|did i|have i|am i|"
     r"can you (show|tell|list|find|check)|any |are there|is there|give me (a list|the list|an overview|a summary))\b",
     re.I,
 )
+# Task-list topics. These make a message a query only when it also ends with "?".
 QUERY_TOPIC_RE = re.compile(
     r"\b(overdue|due today|due this week|due tomorrow|high[- ]priority|urgent|upcoming|completed|finished|"
     r"how many|count|inbox|on my plate|summar(y|ize)|status|open tasks|pending|left today|left this week|deadlines?)\b",
     re.I,
 )
+# Question phrases that can appear in the middle of a sentence.
 EMBEDDED_QUERY_RE = re.compile(r"\b(how many|what tasks|which tasks|list (my|all|the)|show (me )?(my|all|the)|do i have|did i (finish|complete|do)|are there|what'?s due|what is due|what'?s on)\b", re.I)
+# A message that starts with an action verb is most likely a task to capture.
 _TASK_VERB_START_RE = re.compile(
     r"^\s*(please\s+)?(remind me to|send|submit|follow up|prepare|complete|finish|call|email|pay|buy|book|schedule|review|"
     r"reply|apply|update|fix|build|create|write|draft|plan|study|learn|research|clean|renew|check|ask|confirm|organi[sz]e|"
@@ -108,10 +122,12 @@ _INJECTION_PATTERNS = (
     r"\bact\s+as\s+(a\s+|an\s+|the\s+)?(system|developer|admin|root|unrestricted)\b",
 )
 _INJECTION_RES = [re.compile(p, re.I) for p in _INJECTION_PATTERNS]
+# Text is judged one sentence or line at a time, so a real task next to a bad sentence is kept.
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 
 
 def looks_like_injection(text: str) -> bool:
+    """True if the text tries to give orders to the assistant (see the patterns above)."""
     return any(rx.search(text or "") for rx in _INJECTION_RES)
 
 
@@ -137,12 +153,17 @@ _CHANGE_TASKS_RE = re.compile(r"\b(create|add|make|delete|remove|trash)\b(?:\s+[
 
 
 def detect_intent(text: str) -> tuple[str, float]:
+    """Guess what a chat message is for. Returns (intent, confidence).
+
+    The intent is chat, query, plan, email or ingest (create or change tasks). It uses only text rules, so
+    routing works without a model. The checks go from specific to general; the first match wins."""
     msg = (text or "").strip()
     if not msg:
         return "chat", 0.3
     # Pure greetings / help requests are chat, even though they start with "what" or "how".
     if GREETING_RE.match(msg):
         return "chat", 0.9
+    # Pasted posts are checked early, because words like "plan" or "email" inside them mean nothing here.
     if looks_like_pasted_post(msg) or (_CHANGE_TASKS_RE.search(msg) and not QUERY_START_RE.match(msg)):
         return "ingest", 0.9
     if EMAIL_INTENT_RE.search(msg) and not msg.rstrip().endswith("?"):
@@ -157,6 +178,7 @@ def detect_intent(text: str) -> tuple[str, float]:
         return "query", 0.65
     if len(msg.split()) <= 3 and not _TASK_VERB_START_RE.match(msg) and "?" in msg:
         return "chat", 0.6
+    # Default: treat it as something to do. In chat the user still approves before anything is saved.
     return "ingest", 0.82
 
 
@@ -172,6 +194,7 @@ def _tokens(text: str | None) -> set[str]:
 
 
 def _clean_title(value: str | None, fallback: str = "") -> str:
+    """Tidy a title from the user or a model: spaces, quotes, bullets, list numbers and length (160 max)."""
     title = " ".join(str(value or "").split())
     title = title.strip(" \"'“”‘’•-–—*")
     title = re.sub(r"^\s*(?:\d+[.)]\s*)", "", title)
@@ -184,6 +207,9 @@ def _clean_title(value: str | None, fallback: str = "") -> str:
 
 
 def _parse_expr_loose(expr: str | None, now: datetime, tz_name: str) -> DueInfo | None:
+    """Parse a bare date phrase from a model.
+
+    The parser needs words like "by" or "at" before a time, and models often leave them out, so each one is tried."""
     if not expr or not expr.strip():
         return None
     base = expr.strip().strip(".,;:")
@@ -199,6 +225,7 @@ def _iso_or_none(dt: datetime | None) -> str | None:
 
 
 def _parse_iso(value: str | datetime | None) -> datetime | None:
+    """Read an ISO date as UTC, or None if it is invalid. A date without a timezone is taken as UTC."""
     if value is None:
         return None
     if isinstance(value, datetime):
@@ -218,6 +245,7 @@ def _parse_iso(value: str | datetime | None) -> datetime | None:
 
 
 def _recurrence_from(freq: str | None, interval: int | None) -> dict | None:
+    """Build the recurrence dict stored on a task, or None for a missing or unknown frequency."""
     if freq not in ("daily", "weekdays", "weekly", "monthly", "yearly"):
         return None
     out: dict[str, Any] = {"freq": freq, "interval": max(1, min(365, int(interval or 1)))}
@@ -225,6 +253,9 @@ def _recurrence_from(freq: str | None, interval: int | None) -> dict | None:
 
 
 def _det_to_draft(d: dict) -> dict:
+    """Convert a draft from the rule parser to the common draft format (dates as ISO text).
+
+    ``_llm_draft_from`` returns the same keys plus ``link``, so later steps do not care where a draft came from."""
     rec = d.get("recurrence")
     return {
         "title": _clean_title(d.get("title")),
@@ -267,12 +298,17 @@ def _llm_draft_from(
     tz_name: str,
     idx: int,
 ) -> dict:
-    """Convert one LLM draft into our internal draft, grounding dates in the original text."""
+    """Convert one LLM draft into our internal draft, grounding dates in the original text.
+
+    ``det_hint`` is the rule parser's version of the same task, if one matched. ``idx`` is this task's
+    place in the model's list; it may only depend on tasks before it."""
+    # The quoted phrase counts as evidence only if it really is in the message.
     evidence = lt.source_phrase if lt.source_phrase and lt.source_phrase.strip().lower() in text.lower() else None
     title = _clean_title(lt.title, fallback=_clean_title((det_hint or {}).get("title")))
     draft: dict[str, Any] = {
         "title": title,
         "description": (lt.description or None),
+        # match_link returns only a link that is in the user's text, so a made-up one is dropped.
         "link": match_link(text, lt.link),
         "category_slug": None,
         "category_source": None,
@@ -306,6 +342,8 @@ def _llm_draft_from(
             draft["subtasks"] = list(det_hint["subtasks"])[:12]
 
     # ---- Deadline grounding -------------------------------------------------
+    # Sources in order of trust: 1) the quoted phrase, 2) the rule parser's date for the same task,
+    # 3) the model's own date phrase, which must also be in the message. Otherwise it is a suggestion.
     due_info: DueInfo | None = None
     if evidence:
         due_info = parse_due_expression(evidence, now, tz_name)
@@ -327,6 +365,7 @@ def _llm_draft_from(
                     draft["suggested_due_at"] = iso(parsed.due_at)
                     draft["suggested_due_reason"] = "AI-suggested deadline based on your wording — confirm to apply."
     if due_info is not None and due_info.due_at is not None:
+        # "after N days" is resolved later, when the due date of the task it follows is known.
         if due_info.kind == "after" and due_info.delta is not None:
             draft["after_delta_seconds"] = int(due_info.delta.total_seconds())
             draft["due_phrase"] = due_info.phrase or None
@@ -334,7 +373,7 @@ def _llm_draft_from(
             draft["due_at"] = iso(due_info.due_at)
             draft["due_phrase"] = due_info.phrase or None
 
-    # Dependency hints
+    # Dependency hints: only an earlier task is valid; otherwise use the rule parser's link.
     dep = lt.depends_on_index
     if dep is not None and not (0 <= int(dep) < idx):
         dep = None
@@ -353,7 +392,9 @@ def _merge_llm_with_deterministic(
     now: datetime,
     tz_name: str,
 ) -> list[dict]:
-    """One-to-one matching between deterministic segments and LLM tasks so nothing gets dropped."""
+    """One-to-one matching between deterministic segments and LLM tasks.
+
+    Returns one draft per LLM task. A matching rule-parser segment adds its date, tags and other details."""
     n, m = len(det), len(llm_tasks)
     det_tokens = [_tokens(d.get("source_phrase") or d.get("title")) for d in det]
     llm_tokens = [
@@ -361,6 +402,8 @@ def _merge_llm_with_deterministic(
         for lt in llm_tasks
     ]
     llm_phrases = [((lt.source_phrase or "") + " " + lt.title).lower() for lt in llm_tasks]
+    # Score each possible pair by shared words. "cover" (how much of the segment the model's task contains)
+    # counts most, with small bonuses for quoted text and the same position. Pairs under 0.55 are ignored.
     pairs: list[tuple[float, int, int]] = []
     for i in range(n):
         seg = ((det[i].get("source_phrase") or det[i].get("title")) or "").lower()
@@ -378,6 +421,7 @@ def _merge_llm_with_deterministic(
             if score >= 0.55:
                 pairs.append((score, i, j))
     pairs.sort(reverse=True)
+    # Take the best pairs first; each segment and each task is used once.
     det_to_llm: dict[int, int] = {}
     llm_to_det: dict[int, int] = {}
     for _score, i, j in pairs:
@@ -396,13 +440,14 @@ def _merge_llm_with_deterministic(
         dep = d.pop("_llm_dep", None)
         d.pop("_ai_priority_hint_from_extract", None)
         d["depends_on_index"] = dep if dep is not None and dep != j and 0 <= dep < m else None
+        # A follow-up without a stated dependency is linked to the task just before it.
         if d["depends_on_index"] is None and j > 0 and FOLLOW_UP_RE.search(d["title"]):
             d["depends_on_index"] = j - 1
     return drafts
 
 
 def _resolve_after_offsets(drafts: list[dict], now: datetime) -> None:
-    """Resolve 'after N days' offsets against the dependency's due date (or now)."""
+    """Resolve 'after N days' offsets against the dependency's due date (or now). Changes the drafts in place."""
     for i, d in enumerate(drafts):
         delta = d.get("after_delta_seconds")
         if not delta:
@@ -417,11 +462,13 @@ def _resolve_after_offsets(drafts: list[dict], now: datetime) -> None:
         d["after_delta_seconds"] = None
 
 
+# A line that starts with a bullet, a number or a checkbox.
 _LIST_LINE_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)]|\[[ x]\])\s+", re.I)
 
 
 def looks_like_pasted_post(text: str) -> bool:
     """A long text that isn't a to-do list: a job ad, email or article the user copied in."""
+    # Rough limits: at least 4 lines and 70 words, and fewer than half the lines look like to-dos.
     lines = [line for line in (text or "").splitlines() if line.strip()]
     if len(lines) < 4 or len((text or "").split()) < 70:
         return False
@@ -430,7 +477,9 @@ def looks_like_pasted_post(text: str) -> bool:
 
 
 async def summarize_post(db: AsyncSession, user: User, title: str, text: str) -> tuple[str, str | None]:
-    """A short description of a pasted text and the link to act on. Raises ProviderChainError without a model."""
+    """A short description of a pasted text and the link to act on. Raises ProviderChainError without a model.
+
+    The description can be empty. Saves nothing to the task; app/api/routes/tasks.py does that."""
     res = await router.complete(
         db, user, messages=prompts.post_summary_messages(title, text), schema=PostSummary, task_type="summary", max_tokens=700,
     )
@@ -448,6 +497,10 @@ async def extract_drafts(
     categories: list[Category],
     use_ai: bool = True,
 ) -> tuple[list[dict], dict]:
+    """Turn a message into task drafts. Returns (drafts, meta); nothing is saved.
+
+    The rule parser always runs. With ``use_ai`` the model's task list is used instead, and the parser only
+    adds details to it. ``meta`` tells which provider was used, plus notes for the user and any errors."""
     now = ensure_utc(now) or utcnow()
     assert now is not None
     clean_text, injection_removed = strip_injection(text)
@@ -463,6 +516,7 @@ async def extract_drafts(
             "Nothing was created — that message tried to instruct the assistant instead of describing a task."
         )
         return [], meta
+    # Always run the rules: they are the fallback, and they supply dates and details for the model's tasks.
     det = extract_tasks_deterministic(clean_text, now=now, tz_name=tz_name, categories=categories)
     if len(det) > 1 and looks_like_pasted_post(clean_text):
         # Without a model we can't tell what matters in a pasted post, so keep it whole as one task.
@@ -479,6 +533,7 @@ async def extract_drafts(
             )
             parsed = res.parsed if isinstance(res.parsed, TaskExtraction) else TaskExtraction.model_validate(res.parsed)
             if parsed.tasks:
+                # At most 12 tasks from one message.
                 llm_tasks = parsed.tasks[:12]
                 meta.update(provider=res.provider, used_ai=True, model=res.model, fallback=res.fallback_used, llm_parsed=True)
         except ProviderChainError as exc:
@@ -496,8 +551,9 @@ async def extract_drafts(
     else:
         drafts = [_det_to_draft(d) for d in det]
     _resolve_after_offsets(drafts, now)
-    # Hard cap to keep things sane
+    # Safety limit for the rule parser, which can split a long list into many tasks.
     drafts = drafts[:15]
+    # With several tasks we cannot tell which one a link belongs to, so only a single task gets it.
     if len(drafts) == 1 and not drafts[0].get("link"):
         drafts[0]["link"] = pick_link(text)
     # Dependencies must point backwards to an earlier draft only.
@@ -522,6 +578,10 @@ async def classify_drafts(
     categories: list[Category],
     use_ai: bool = True,
 ) -> dict:
+    """Choose a category for each draft. Changes the drafts in place and returns provider info.
+
+    Keyword rules fill every draft first. The model may then replace a category, but only with one of the
+    user's own and only when it is reasonably sure."""
     if not drafts:
         return {"provider": "rules", "used_ai": False, "notes": [], "errors": []}
     by_slug = {c.slug: c for c in categories}
@@ -552,6 +612,7 @@ async def classify_drafts(
             cat = by_slug.get(slug)
             if cat is None:
                 continue
+            # The model is guessing, so keep the keyword result.
             if item.confidence is not None and float(item.confidence) < 0.35:
                 continue
             drafts[item.index]["category_slug"] = cat.slug
@@ -582,6 +643,10 @@ async def assess_priorities(
     pref: UserPreference | None = None,
     use_ai: bool = True,
 ) -> dict:
+    """Add a rule score and, if available, an AI priority to each draft. Changes the drafts in place.
+
+    The rule result here is a preview for the model and for ai_meta. The final priority is set when the
+    task is saved, and there ``ai_suggested_priority`` wins over the rule score."""
     if not drafts:
         return {"provider": "rules", "used_ai": False, "notes": [], "errors": []}
     now = ensure_utc(now) or utcnow()
@@ -610,6 +675,7 @@ async def assess_priorities(
 
     meta: dict[str, Any] = {"provider": "rules", "used_ai": False, "notes": [], "errors": []}
     llm_ok = False
+    # Give the model the rule result too, so it reviews a proposal and does not start from zero.
     if use_ai:
         items = []
         for d in drafts:
@@ -628,6 +694,7 @@ async def assess_priorities(
                 schema=PriorityAssessment, task_type="priority", max_tokens=900,
             )
             parsed = res.parsed if isinstance(res.parsed, PriorityAssessment) else PriorityAssessment.model_validate(res.parsed)
+            # Ignore answers with an unknown index or a priority outside 0-3.
             for item in parsed.items:
                 if not (0 <= item.index < len(drafts)):
                     continue
@@ -670,12 +737,16 @@ async def persist_drafts(
     meta: dict | None = None,
     commit: bool = True,
 ) -> list[Task]:
-    """Insert drafts as real tasks (dependency-ordered), then fix up priority for prerequisites."""
+    """Insert drafts as real tasks (dependency-ordered), then fix up priority for prerequisites.
+
+    Commits unless ``commit`` is False, so all tasks are saved together. ``pasted`` means the text was a
+    copied post: the full text then becomes the description if no model wrote a summary."""
     from app.services import tasks as task_service
 
     now = ensure_utc(now) or utcnow()
     assert now is not None
     pref = await get_preferences(db, user.id)
+    # Load shared data once here, so insert_task does not query it again for every task.
     history = await priority_engine.compute_history(db, user.id)
     by_slug = {c.slug: c for c in categories}
     fallback = find_category_by_slug(categories, "other") or (categories[0] if categories else None)
@@ -683,6 +754,7 @@ async def persist_drafts(
     ordered: list[Task] = []
     meta = meta or {}
 
+    # Drafts only depend on earlier ones, so the prerequisite already has a real id when it is needed.
     for i, d in enumerate(drafts):
         if not d.get("title"):
             continue
@@ -692,6 +764,7 @@ async def persist_drafts(
         if isinstance(dep_idx, int) and dep_idx in created and dep_idx != i:
             dep_ids = [created[dep_idx].id]
         ai_sugg = d.get("ai_suggested_priority")
+        # The value may come from a model, so check the range again before saving.
         if ai_sugg is not None and not (0 <= int(ai_sugg) <= 3):
             ai_sugg = None
         ai_reason = d.get("ai_priority_reason")
@@ -739,6 +812,7 @@ async def persist_drafts(
             sub_clean = _clean_title(sub_title)
             if not sub_clean:
                 continue
+            # A failing subtask is logged and skipped; the main task is still created.
             try:
                 await task_service.insert_task(
                     db, user, title=sub_clean, parent_id=task.id, source=source,
@@ -749,6 +823,7 @@ async def persist_drafts(
                 log.warning("subtask_create_failed", error=str(exc)[:200])
 
     # Refresh "blocks" leverage for tasks that others now depend on.
+    # _fresh_deps is set by insert_task and holds the ids of the tasks this one waits for.
     dep_targets: set[uuid.UUID] = set()
     for task in ordered:
         for dep in getattr(task, "_fresh_deps", set()) or set():
@@ -780,7 +855,10 @@ async def run_capture(
     source: str = "nl",
     pasted: bool = False,
 ) -> tuple[list[Task], list[dict], dict]:
-    """Full ingest pipeline (used by quick capture). Returns (tasks, serialized, meta)."""
+    """Full ingest pipeline (used by quick capture). Returns (tasks, serialized, meta).
+
+    Extract, classify, prioritise, then save and commit. There is no approval step here, unlike chat.
+    ``meta["notes"]`` explains to the user when nothing was created."""
     from app.services import tasks as task_service
 
     now = ensure_utc(now) or utcnow()
@@ -829,11 +907,14 @@ async def sanitize_plan(
 ) -> dict:
     """Validate a plan against the user's real data and return a JSON-serialisable plan.
 
-    ``link_text`` is what the user wrote; links that aren't in it are dropped."""
+    ``link_text`` is what the user wrote; links that aren't in it are dropped. Invalid actions are left
+    out, each with a warning. It runs before the approval step, and again on actions the user edited, so
+    the ids from a model or from the browser are never trusted. It changes nothing in the database."""
     if isinstance(proposal, dict):
         proposal = PlanProposal.model_validate(proposal)
     from sqlalchemy import select as sa_select
 
+    # Ownership check: only ids in this map are accepted as targets.
     own_titles = {
         tid: title for tid, title in (await db.execute(sa_select(Task.id, Task.title).where(Task.user_id == user.id))).all()
     }
@@ -842,6 +923,7 @@ async def sanitize_plan(
     new_index: dict[int, int] = {}  # position in the proposal -> position in the cleaned list
     actions: list[dict] = []
     warnings: list[str] = []
+    # Read a few more than the maximum, because some actions may be skipped.
     for raw_idx, raw in enumerate(proposal.actions[: max_actions + 10]):
         a = raw.model_dump() if hasattr(raw, "model_dump") else dict(raw)
         atype = a.get("type")
@@ -850,6 +932,7 @@ async def sanitize_plan(
             continue
         clean: dict[str, Any] = {"type": atype, "reason": (a.get("reason") or "").strip()[:300] or None}
 
+        # The id as a UUID if it is one of the user's own tasks, else None.
         def _valid_task_id(value: Any) -> uuid.UUID | None:
             try:
                 tid = uuid.UUID(str(value))
@@ -857,6 +940,7 @@ async def sanitize_plan(
                 return None
             return tid if tid in own_titles else None
 
+        # These actions need an existing task.
         if atype in ("update_task", "complete_task", "delete_task", "create_subtasks", "add_dependency"):
             tid = _valid_task_id(a.get("task_id"))
             if tid is None:
@@ -872,6 +956,7 @@ async def sanitize_plan(
             clean["depends_on_task_id"] = str(dep)
             clean["depends_on_title"] = own_titles[dep]
             clean["title"] = ""
+        # Copy only fields that are present and valid; a bad optional value is dropped silently.
         if atype in ("create_task", "update_task"):
             if atype == "create_task" or a.get("title"):
                 title = _clean_title(a.get("title"))
@@ -915,8 +1000,10 @@ async def sanitize_plan(
             if atype == "create_subtasks" and not subs:
                 warnings.append("Skipped subtasks action with no subtasks.")
                 continue
+        # "none" means stop repeating, which only makes sense for an existing task.
         if a.get("recurrence_freq") and (atype == "update_task" or (atype == "create_task" and a["recurrence_freq"] != "none")):
             clean["recurrence_freq"] = a["recurrence_freq"]
+        # after_action counts positions in the original list. Translate it, since skipped actions shift them.
         if atype == "create_task":
             before = new_index.get(a["after_action"]) if isinstance(a.get("after_action"), int) else None
             if before is not None and actions[before]["type"] == "create_task":
@@ -982,7 +1069,11 @@ async def execute_plan_actions(
     original_text: str | None = None,
     pasted: bool = False,
 ) -> tuple[list[dict], list[str]]:
-    """Execute approved plan actions. Returns (results, errors)."""
+    """Execute approved plan actions. Returns (results, errors).
+
+    Call only after the user approved. Each action is committed on its own, so if one fails, the earlier
+    ones stay saved and the later ones are still tried. ``results`` has one entry per action.
+    ``original_text`` is the message or pasted post the actions came from."""
     from app.services import tasks as task_service
 
     results: list[dict] = []
@@ -997,6 +1088,7 @@ async def execute_plan_actions(
         action_list = edits["actions"]
     removed = set(int(i) for i in edits.get("remove", []) if str(i).isdigit()) if isinstance(edits.get("remove"), list) else set()
 
+    # New task ids by position, so a later action can depend on a task created in this same run.
     created: dict[int, uuid.UUID] = {}
     for idx, action in enumerate(action_list):
         if idx in removed:
@@ -1010,6 +1102,8 @@ async def execute_plan_actions(
                     db, user, title=action.get("title") or "New task",
                     description=action.get("description") or (original_text if pasted else None),
                     link=action.get("link"),
+                    # The user approved these values, so category and priority count as the user's own choice and
+                    # are not recalculated later.
                     category=cat, category_source="user" if cat else None, category_override=bool(cat),
                     priority=action.get("priority") if action.get("priority") is not None else None,
                     priority_override=action.get("priority") is not None,
@@ -1028,6 +1122,7 @@ async def execute_plan_actions(
                 created[idx] = task.id
                 results.append({"index": idx, "type": atype, "status": "done", "task_id": str(task.id), "detail": f"Created “{task.title}”."})
             elif atype == "update_task":
+                # get_task_or_404 checks the owner and that the task still exists; it may be gone since the approval.
                 task = await task_service.get_task_or_404(db, user, uuid.UUID(str(action["task_id"])))
                 data: dict[str, Any] = {}
                 if action.get("title"):
@@ -1047,6 +1142,7 @@ async def execute_plan_actions(
                 if action.get("tags"):
                     data["tags"] = action["tags"]
                 if action.get("recurrence_freq"):
+                    # "none" gives None here, which removes the repeat.
                     data["recurrence"] = _recurrence_from(action["recurrence_freq"], None)
                 from app.schemas.task import TaskUpdate
                 await task_service.update_task(db, user, task, TaskUpdate(**data))
@@ -1056,6 +1152,7 @@ async def execute_plan_actions(
                 await task_service.complete_task(db, user, task)
                 results.append({"index": idx, "type": atype, "status": "done", "task_id": str(task.id), "detail": f"Completed “{task.title}”."})
             elif atype == "delete_task":
+                # Moves to Trash, so the user can still restore it.
                 from app.services import trash
 
                 task = await task_service.get_task_or_404(db, user, uuid.UUID(str(action["task_id"])))
@@ -1073,11 +1170,13 @@ async def execute_plan_actions(
             elif atype == "add_dependency":
                 task = await task_service.get_task_or_404(db, user, uuid.UUID(str(action["task_id"])))
                 dep = await task_service.get_task_or_404(db, user, uuid.UUID(str(action["depends_on_task_id"])))
+                # set_dependencies replaces the whole list, so include the ones that are already there.
                 existing = {d.depends_on_task_id for d in (await db.execute(select(TaskDependency).where(TaskDependency.task_id == task.id))).scalars().all()}
                 if dep.id in existing:
                     results.append({"index": idx, "type": atype, "status": "skipped", "task_id": str(task.id), "detail": "Dependency already existed."})
                 else:
                     await task_service.set_dependencies(db, user, task, list(existing | {dep.id}))
+                    # The link affects both sides: one task is now blocked and the other blocks it.
                     await task_service.recompute_priority(db, user, task, now=now)
                     await task_service.recompute_priority(db, user, dep, now=now)
                     await db.commit()
@@ -1085,6 +1184,7 @@ async def execute_plan_actions(
             else:
                 results.append({"index": idx, "type": atype, "status": "skipped", "detail": "Unsupported action."})
         except Exception as exc:  # noqa: BLE001
+            # Undo only the unfinished work of this action.
             await db.rollback()
             log.warning("plan_action_failed", action=atype, error=str(exc)[:300])
             errors.append(f"Action {idx + 1} failed: {str(exc)[:200]}")
@@ -1096,6 +1196,7 @@ async def execute_plan_actions(
 # Email drafting (grounded)
 # ---------------------------------------------------------------------------
 
+# The allowed email purposes and their labels. app/services/email.py rejects any other value.
 PAYLOAD_PURPOSES = {
     "application": "Apply for the role",
     "follow_up": "Follow up after applying",
@@ -1106,6 +1207,7 @@ PAYLOAD_PURPOSES = {
 
 
 def _detect_email_purpose(text: str) -> str:
+    """Guess the purpose of the email from the user's message. The default is a follow-up."""
     low = text.lower()
     if any(w in low for w in ("thank", "appreciate")):
         return "thank_you"
@@ -1119,6 +1221,9 @@ def _detect_email_purpose(text: str) -> str:
 
 
 def deterministic_email(facts: dict, purpose: str, tone: str, instructions: str | None) -> EmailDraftContent:
+    """Write a simple email from templates, using only the given facts. Used when there is no usable AI reply.
+
+    ``tone`` is ignored: the templates have one fixed style."""
     sender = facts.get("sender_name") or "Me"
     company = facts.get("company") or "your team"
     role = facts.get("role") or "the role"
@@ -1174,6 +1279,9 @@ async def draft_email_content(
     tz_name: str,
     use_ai: bool = True,
 ) -> tuple[EmailDraftContent, dict]:
+    """Write an email with the model, or with the template if that fails. Returns (content, meta).
+
+    Nothing is saved or sent here; app/services/email.py stores the result as a draft."""
     meta: dict[str, Any] = {"provider": "rules", "used_ai": False, "notes": [], "errors": []}
     if use_ai:
         try:
@@ -1184,6 +1292,8 @@ async def draft_email_content(
             )
             parsed = res.parsed if isinstance(res.parsed, EmailDraftContent) else EmailDraftContent.model_validate(res.parsed)
             if purpose == "application":
+                # An application must not claim results the resume does not show. If the check fails, use the
+                # template. The recipient always comes from our data, never from the model.
                 from app.agents.application_email import supported
                 if not supported(parsed.body, facts):
                     return deterministic_email(facts, purpose, tone, instructions), meta
@@ -1204,7 +1314,10 @@ async def draft_email_content(
 
 
 async def extract_jd_deterministic(text: str, categories: list[Category] | None = None) -> JDExtraction:
-    """Heuristic extraction of job details from a description (always available)."""
+    """Heuristic extraction of job details from a description (always available).
+
+    app/services/jobs.py uses it to fill gaps in the model's answer, or alone when there is no model.
+    ``categories`` is not used."""
     _ = categories
     lines = [ln.strip(" \t•*-") for ln in (text or "").splitlines() if ln.strip()]
     company = None
@@ -1218,12 +1331,15 @@ async def extract_jd_deterministic(text: str, categories: list[Category] | None 
     m = re.search(r"https?://[^\s)>\]]+", text or "")
     if m:
         link = m.group(0)
+    # Job title, company and location are normally near the top, so only the first 12 lines are read.
     for ln in lines[:12]:
         low = ln.lower()
         if role is None:
             rm = re.search(r"(?:job title|position|role|title)\s*[:\-–]\s*(.{2,90})", ln, re.I)
             if rm:
                 role = rm.group(1).strip(" .")
+            # No "Role:" label: accept a short line with a job word, unless it is a sentence like
+            # "We are looking for an engineer".
             elif re.search(r"\b(engineer|developer|manager|designer|analyst|scientist|intern|architect|consultant|specialist|lead)\b", low) and len(ln) < 90 and "we are" not in low and "looking" not in low:
                 role = ln
         if company is None:
@@ -1238,6 +1354,7 @@ async def extract_jd_deterministic(text: str, categories: list[Category] | None 
             lm = re.search(r"(?:location|based in|office)\s*[:\-–]?\s*([A-Za-z][A-Za-z ,\-/]{2,48})", ln, re.I)
             if lm:
                 location = lm.group(1).strip(" .;,")
+    # Last resort: the first line is often the job title.
     if role is None and lines:
         role = lines[0][:90] if len(lines[0]) <= 90 else None
     known_skills = [
@@ -1248,6 +1365,7 @@ async def extract_jd_deterministic(text: str, categories: list[Category] | None 
         "agile", "scrum", "testing", "pytest", "playwright", "spark", "airflow", "redis", "kafka",
     ]
     low = (text or "").lower()
+    # The surrounding checks stop part matches, such as "java" in "javascript" or "go" in "google".
     skills = [s for s in known_skills if re.search(r"(?<![a-z0-9+#.])" + re.escape(s) + r"(?![a-z0-9+#])", low)]
     return JDExtraction(
         company=company, role=role, location=location or None, recruiter_email=recruiter_email,

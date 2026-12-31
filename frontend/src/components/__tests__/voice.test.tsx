@@ -1,3 +1,6 @@
+// Tests voice typing: the word helpers in lib/voice.ts, and the microphone button in the chat box.
+// The microphone, audio classes and worker are fakes, because jsdom has none of them.
+
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +13,7 @@ const toast = vi.hoisted(() => ({ error: vi.fn() }));
 vi.mock("@/lib/chat", () => ({ useChatActions: () => ({ send: chat.send, stop: vi.fn(), decide: vi.fn() }) }));
 vi.mock("sonner", () => ({ toast }));
 
+// Short ways to write engine events.
 const words = (...list: string[]) => list.map((text) => ({ text }));
 const commit = (...list: string[]): VoiceEvent => ({ type: "commit", words: words(...list) });
 const partial = (...list: string[]): VoiceEvent => ({ type: "partial", open: words(...list), tail: [] });
@@ -40,9 +44,11 @@ describe("spoken words", () => {
 describe("the microphone button", () => {
   const stopTrack = vi.fn();
   const getUserMedia = vi.fn();
+  // `posted` holds what the page sent to the worker. `hear` sends one piece of sound, as mic.js would.
   let posted: { type: string; id: number; lang?: string }[];
   let hear: () => void;
   const target = new EventTarget();
+  // Answers as the worker, for the latest recording.
   const reply = (data: object) => act(async () => void target.dispatchEvent(new MessageEvent("message", { data: { id: posted.at(-1)!.id, ...data } })));
 
   beforeEach(() => {
@@ -78,6 +84,7 @@ describe("the microphone button", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   const box = () => screen.getByLabelText<HTMLTextAreaElement>("Message the assistant");
+  /** Clicks the button and goes through the whole start, until the box says it is listening. */
   async function listen() {
     fireEvent.click(screen.getByRole("button", { name: "Speak instead of typing" }));
     await reply({ type: "ready" });
@@ -120,6 +127,7 @@ describe("the microphone button", () => {
     await reply({ type: "events", events: [partial("call")] });
     fireEvent.change(box(), { target: { value: "call Ravi" } });
     expect(posted.at(-1)!.type).toBe("cancel");
+    // Words that arrive after the cancel must be ignored.
     await reply({ type: "events", events: [commit("Something else")] });
     expect(box().value).toBe("call Ravi");
     expect(stopTrack).toHaveBeenCalled();

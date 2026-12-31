@@ -1,4 +1,8 @@
-"""Task CRUD, views, filters, priority engine, dependencies, recurrence and bulk actions."""
+"""Task CRUD, views, filters, priority engine, dependencies, recurrence and bulk actions.
+
+Goes through the HTTP API with the built-in rules, so categories and priorities are predictable. A key rule:
+a priority set by the user is never changed by the priority engine.
+"""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -11,6 +15,7 @@ def _iso(dt: datetime) -> str:
 
 
 async def _create(client, title: str, **extra):
+    """Create a task and return it."""
     res = await client.post(f"{API}/tasks", json={"title": title, **extra})
     assert res.status_code == 201, res.text
     return res.json()
@@ -140,6 +145,7 @@ async def test_complete_restore_archive_unarchive_and_finished_views(client, use
 
 async def test_views_partition_tasks_by_due_date_and_priority(client, user):
     now = datetime.now(timezone.utc)
+    # A time later today: noon, or two minutes from now if noon has passed (now, if that is already tomorrow).
     today_noon = now.replace(hour=12, minute=0, second=0, microsecond=0)
     if today_noon <= now:
         today_noon = now + timedelta(minutes=2) if (now + timedelta(minutes=2)).date() == now.date() else now
@@ -152,6 +158,7 @@ async def test_views_partition_tasks_by_due_date_and_priority(client, user):
     archived = await _create(client, "Parked idea")
     await client.post(f"{API}/tasks/{archived['id']}/archive")
 
+    # Ids shown in one view; the checks below compare sets because order does not matter here.
     async def ids(view: str, **params):
         res = await client.get(f"{API}/tasks", params={"view": view, **params})
         assert res.status_code == 200, res.text
@@ -245,6 +252,8 @@ async def test_subtasks_progress_and_exclusion_from_top_level_lists(client, user
     assert detail["subtask_counts"] == {"done": 0, "total": 2}
 
     await client.post(f"{API}/tasks/{s1['id']}/complete")
+    # The other half of this conditional never runs: the second subtask is always archived. It still counts
+    # in the total, but not as done.
     await client.post(f"{API}/tasks/{s2['id']}/delete" if False else f"{API}/tasks/{s2['id']}/archive")
     detail = (await client.get(f"{API}/tasks/{parent['id']}")).json()
     assert detail["subtask_counts"]["done"] == 1
@@ -491,6 +500,7 @@ async def test_dashboard_and_recent_activity(client, user):
     assert any(a["action"] == "completed" and a["task_id"] == t["id"] for a in activity)
 
 
+# A task due earlier today is both overdue and due today. The runway must list it once.
 async def test_task_due_earlier_today_is_on_the_runway_once(client, user):
     now = datetime.now(timezone.utc)
     for title, due in (("Just missed", now - timedelta(seconds=1)), ("Old", now - timedelta(days=2))):

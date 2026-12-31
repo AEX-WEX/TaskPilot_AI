@@ -1,3 +1,7 @@
+/**
+ * Calendar page (/calendar): open tasks on a month grid, with the tasks that have no date listed below it.
+ * Clicking a task opens the shared task sheet, which AppShell draws.
+ */
 "use client";
 
 import * as React from "react";
@@ -11,6 +15,7 @@ import { MonthCalendar } from "@/components/month-calendar";
 import { useUI } from "@/stores/ui";
 
 export default function CalendarPage() {
+  // One request feeds both parts of the page. Only the first 500 tasks are loaded.
   const query = useTasks({ view: "all", limit: 500, sort: "due" });
   const openTask = useUI((s) => s.openTask);
   const setQuickAddOpen = useUI((s) => s.setQuickAddOpen);
@@ -38,6 +43,7 @@ export default function CalendarPage() {
         <>
           <MonthCalendar tasks={items} onOpenTask={openTask} />
 
+          {/* Tasks without a due date. An AI-suggested date is shown, but it does not count until the user accepts it. */}
           <section className="mt-5" aria-label="Unscheduled tasks">
             <div className="mb-2 flex items-center justify-between">
               <h2 className="font-display text-[20px] tracking-[-0.01em] text-ink">Undated work</h2>

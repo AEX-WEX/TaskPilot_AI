@@ -1,5 +1,12 @@
 "use client";
 
+/**
+ * The user's own library of resumes and cover letters, plus the text editor for documents.
+ * Used by the jobs page; job-documents reuses DocumentEditor for the files of one application.
+ * Library files are separate from application files: each application gets its own copy,
+ * so changing the library never changes an application.
+ */
+
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileText, Pencil, Upload } from "lucide-react";
@@ -12,6 +19,7 @@ import { ConfirmDialog, Modal } from "@/components/ui/overlays";
 export const documentKinds = ["cover_letter", "resume"] as const;
 export type DocumentKind = typeof documentKinds[number];
 export const documentLabel = { cover_letter: "Cover letter", resume: "Resume" };
+/** Chosen file id for each document kind. */
 export type DocumentSelection = Partial<Record<DocumentKind, string | null>>;
 interface Library {
   items: Attachment[];
@@ -19,16 +27,22 @@ interface Library {
 }
 const libraryKey = ["job-document-library"];
 
+/** Loads the library files and the default file of each kind. `enabled` lets a caller wait, e.g. until a dialog opens. */
 export function useDocumentLibrary(enabled = true) {
   return useQuery({ queryKey: libraryKey, queryFn: () => api.get<Library>("/jobs/documents"), enabled });
 }
 
+/**
+ * Edits the plain text of a document and saves it as a new PDF or Word file. The original file is never changed.
+ * `onSaved` should refresh the list that shows the files.
+ */
 export function DocumentEditor({ file, close, onSaved }: {
   file: Attachment; close: () => void; onSaved: () => Promise<unknown>;
 }) {
   const content = useQuery({ queryKey: ["document-text", file.id], queryFn: () => api.get<{text: string}>(`/jobs/documents/${file.id}/text`) });
   const [name, setName] = React.useState(file.filename.replace(/\.[^.]+$/, "") + " - edited");
   const [format, setFormat] = React.useState("pdf");
+  // null means "not edited yet", so the loaded text is shown. An empty string means the user cleared it.
   const [edited, setEdited] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const text = edited ?? content.data?.text ?? "";
@@ -38,6 +52,7 @@ export function DocumentEditor({ file, close, onSaved }: {
     try {
       const saved = await api.post<Attachment>(`/jobs/documents/${file.id}/versions`, { name, text, format });
       await onSaved();
+      // An older backend ignores the format and always returns Word. Tell the user instead of claiming a PDF was made.
       if (format === "pdf" && saved.content_type !== "application/pdf") {
         toast.error("The running server saved a Word version. Restart TaskPilot to enable PDF export.");
         return;
@@ -51,6 +66,7 @@ export function DocumentEditor({ file, close, onSaved }: {
     }
   }
 
+  // The dialog can't be closed while a save is running.
   return <Modal open onOpenChange={(v) => { if (!v && !busy) close(); }} title="Edit document text"
     description="Save a separate version with simple paragraph formatting."
     footer={<Button variant="signal" loading={busy} disabled={!text.trim() || !name.trim() || !content.isSuccess} onClick={() => void save()}>Save {format === "pdf" ? "PDF" : "Word"} version</Button>}>
@@ -69,6 +85,7 @@ export function DocumentEditor({ file, close, onSaved }: {
   </Modal>;
 }
 
+/** Upload, set default, edit and delete library files. Shown on the jobs page. */
 export function DocumentLibrary() {
   const query = useDocumentLibrary();
   const qc = useQueryClient();
@@ -77,6 +94,10 @@ export function DocumentLibrary() {
   const [busy, setBusy] = React.useState(false);
   const refresh = () => qc.invalidateQueries({ queryKey: libraryKey });
 
+  /**
+   * Runs a change with shared busy and error handling. The list is refreshed even after an error,
+   * because some files of a multi-file upload may already be saved.
+   */
   async function update(action: () => Promise<unknown>) {
     setBusy(true);
     try {
@@ -89,6 +110,7 @@ export function DocumentLibrary() {
     }
   }
 
+  /** Uploads the files one after the other, so the first failure stops the rest. */
   async function upload(kind: DocumentKind, files: File[]) {
     for (const file of files) {
       const form = new FormData();
@@ -104,6 +126,7 @@ export function DocumentLibrary() {
     {query.isError && <ErrorState message={errorMessage(query.error)} onRetry={() => void query.refetch()} />}
     <div className="mt-3 grid gap-3 md:grid-cols-2">
       {documentKinds.map((kind) => {
+        // The backend stores library files under kinds like "library_resume".
         const items = query.data?.items?.filter((f) => f.kind === "library_" + kind) ?? [];
         return <section key={kind} className="min-w-0 rounded-xl border border-line p-3">
           <div className="flex items-center justify-between gap-2">
@@ -112,6 +135,7 @@ export function DocumentLibrary() {
               <Upload size={14} /> Upload
               <input className="absolute inset-0 w-full cursor-pointer opacity-0" type="file" multiple disabled={busy}
                 aria-label={`Upload ${documentLabel[kind]}`} accept=".pdf,.doc,.docx,.md,.txt"
+                // Clearing the input lets the user pick the same file again.
                 onChange={(e) => { const files = Array.from(e.target.files ?? []); e.target.value = ""; if (files.length) void update(() => upload(kind, files)); }} />
             </label>
           </div>

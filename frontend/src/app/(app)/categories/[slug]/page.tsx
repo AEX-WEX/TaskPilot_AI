@@ -1,3 +1,7 @@
+/**
+ * One category (/categories/<slug>): the normal task workspace, locked to that category.
+ * The category is looked up in the cached category list, so there is no separate request for it.
+ */
 "use client";
 
 import * as React from "react";
@@ -14,6 +18,7 @@ export default function CategoryPage() {
   const categories = useCategories();
   const category = (categories.data ?? []).find((c) => c.slug === slug);
 
+  // Wait for the list first. Otherwise "not found" would flash while it is loading.
   if (categories.isLoading) {
     return (
       <div className="space-y-4">
@@ -41,6 +46,7 @@ export default function CategoryPage() {
     );
   }
 
+  // The built-in job category also links to the Job Applications page, where that work is managed.
   return (
     <TaskWorkspace
       viewKey={`category-${category.slug}`}

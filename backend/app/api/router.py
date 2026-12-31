@@ -1,3 +1,8 @@
+"""Collects every route module under the /api/v1 prefix.
+
+``app.main`` mounts ``api_router``. A module can export more than one router when its paths have
+different prefixes (for example jobs, emails and Gmail).
+"""
 from __future__ import annotations
 
 from fastapi import APIRouter

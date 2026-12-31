@@ -1,11 +1,15 @@
+// Tests the month calendar: tasks on the right day, order, overflow, undated tasks and moving between months.
+
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { MonthCalendar } from "@/components/month-calendar";
 import { makeTask } from "@/test/fixtures";
 
+// A set month, so the tests do not depend on today's date.
 const MARCH = new Date(2026, 2, 1, 12, 0, 0);
 
+/** Due date in local time, as the calendar groups by local day. Months count from 0. */
 function dueOn(year: number, monthIndex: number, day: number, hour = 10): string {
   return new Date(year, monthIndex, day, hour, 0, 0).toISOString();
 }

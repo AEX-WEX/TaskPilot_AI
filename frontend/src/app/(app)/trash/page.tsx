@@ -1,3 +1,8 @@
+/**
+ * Trash page (/trash): deleted tasks and job applications, which can be restored or deleted for good.
+ * The server removes items by itself when the retention time is over. Subtasks are not listed separately
+ * when their parent is in the trash too.
+ */
 "use client";
 
 import * as React from "react";
@@ -13,8 +18,10 @@ import { ConfirmDialog } from "@/components/ui/overlays";
 import { PageHeader } from "@/components/page-header";
 import { BulkBar, BulkButton, SelectAllBar, SelectBox } from "@/components/selection";
 
+// One shared empty array, so the list keeps the same identity while the data is loading.
 const NO_ITEMS: TrashItem[] = [];
 
+/** Text for the time left before an item is removed. Rounds up, so the last day never shows as 0. */
 function daysLeft(expiresAt: string): string {
   const days = Math.max(0, Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 86_400_000));
   return days <= 1 ? "Deleted within a day" : `${days} days left`;
@@ -25,9 +32,11 @@ export default function TrashPage() {
   const refresh = useRefreshTasks();
   const items = trash.data?.items ?? NO_ITEMS;
   const selection = useSelection(items.map((i) => i.id));
+  // Which "delete forever" question is open: for the ticked items, for the whole trash, or none.
   const [confirm, setConfirm] = React.useState<"selected" | "all" | null>(null);
   const [busy, setBusy] = React.useState(false);
 
+  /** Splits selected ids into tasks and jobs, because the API takes them as two lists. */
   function idsOf(ids: string[]): TrashIds {
     const chosen = items.filter((i) => ids.includes(i.id));
     return {
@@ -36,6 +45,7 @@ export default function TrashPage() {
     };
   }
 
+  /** Runs a restore or delete, and shows the text it returns as a toast. Lists are refreshed even after an error. */
   async function run(action: () => Promise<string>) {
     setBusy(true);
     try {
@@ -55,6 +65,7 @@ export default function TrashPage() {
   const restore = (ids: string[]) =>
     run(async () => `${count((await api.post<{ restored: number }>("/trash/restore", idsOf(ids))).restored)} restored.`);
 
+  // Permanent delete. Which request is sent depends on the question the user just confirmed.
   const purge = () =>
     run(async () => {
       const res =
@@ -89,6 +100,7 @@ export default function TrashPage() {
         <EmptyState icon={<Trash2 className="h-5 w-5" />} title="Trash is empty" description="Anything you delete will wait here in case you want it back." />
       ) : (
         <>
+          {/* Trashed items, newest first */}
           <SelectAllBar selection={selection} shown={items.length} noun="item" />
           <ul className="space-y-1.5">
             {items.map((item) => {
@@ -117,11 +129,13 @@ export default function TrashPage() {
         </>
       )}
 
+      {/* Actions for the ticked items */}
       <BulkBar selection={selection}>
         <BulkButton icon={<RotateCcw className="h-3.5 w-3.5" />} onClick={() => void restore(selection.ids)} disabled={busy}>Restore</BulkButton>
         <BulkButton icon={<Trash2 className="h-3.5 w-3.5" />} onClick={() => setConfirm("selected")} disabled={busy} danger>Delete forever</BulkButton>
       </BulkBar>
 
+      {/* Shared question for both kinds of permanent delete */}
       <ConfirmDialog
         open={confirm !== null}
         onOpenChange={(open) => (open ? undefined : setConfirm(null))}

@@ -1,4 +1,7 @@
-"""Task query repository: turns list filters into SQL and returns (tasks, total)."""
+"""Task query repository: turns list filters into SQL and returns (tasks, total).
+
+Used by ``services.tasks.list_tasks``, which checks the input first and serializes the result.
+"""
 from __future__ import annotations
 
 import uuid
@@ -12,6 +15,8 @@ from app.core.timeutil import day_bounds_utc
 from app.models.task import Category, Tag, Task
 
 
+# All filters for one task list. They are combined with AND, on top of the view's own conditions.
+# ``tz`` decides where "today" starts and ends.
 @dataclass
 class TaskFilters:
     view: str | None = "all"
@@ -30,6 +35,7 @@ class TaskFilters:
 
 
 def _apply_view(stmt: Select, view: str | None, now: datetime, start: datetime, end: datetime) -> Select:
+    """Limit the query to one of the app's task views. ``end`` is the end of the user's day in UTC."""
     view = view or "all"
     if view == "inbox":
         return stmt.where(Task.status == "active", Task.due_at.is_(None))
@@ -44,10 +50,12 @@ def _apply_view(stmt: Select, view: str | None, now: datetime, start: datetime, 
         return stmt.where(Task.status == "completed")
     if view == "archived":
         return stmt.where(Task.status == "archived")
+    # "all" means all open tasks, not finished or archived ones.
     return stmt.where(Task.status == "active")
 
 
 def _apply_sort(stmt: Select, view: str | None, sort: str | None) -> Select:
+    """Order the query. Without an explicit sort, each view has its own default."""
     default_sort = {
         "today": "due",
         "upcoming": "due",
@@ -70,10 +78,15 @@ def _apply_sort(stmt: Select, view: str | None, sort: str | None) -> Select:
 
 
 def _escape_like(value: str) -> str:
+    """Escape the LIKE wildcards, so that searching for "50%" finds that text."""
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 async def query_tasks(db: AsyncSession, user_id: uuid.UUID, f: TaskFilters, now: datetime) -> tuple[list[Task], int]:
+    """One page of a user's top-level tasks, plus the total number of matches for paging.
+
+    Subtasks are never listed by themselves; they are loaded with their parent when serialized.
+    """
     start, end = day_bounds_utc(f.tz, now)
     base = select(Task).where(Task.user_id == user_id, Task.parent_id.is_(None), Task.deleted_at.is_(None))
     base = _apply_view(base, f.view, now, start, end)
@@ -105,6 +118,7 @@ async def query_tasks(db: AsyncSession, user_id: uuid.UUID, f: TaskFilters, now:
     if f.due_to:
         base = base.where(Task.due_at.is_not(None), Task.due_at < f.due_to)
 
+    # Count before applying the limit.
     total = int((await db.execute(select(func.count()).select_from(base.subquery()))).scalar_one())
     limit = max(1, min(int(f.limit or 200), 500))
     offset = max(0, int(f.offset or 0))

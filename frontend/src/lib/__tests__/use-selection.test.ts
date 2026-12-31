@@ -1,7 +1,10 @@
+// Tests for the multi-select hook: select all, shift ranges, items that disappear, and Escape.
+
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { useSelection } from "@/lib/use-selection";
 
+// Renders the hook with a list; `rerender({ list })` changes the list later.
 const setup = (ids = ["a", "b", "c", "d"]) => renderHook(({ list }) => useSelection(list), { initialProps: { list: ids } });
 
 describe("useSelection", () => {
@@ -34,6 +37,7 @@ describe("useSelection", () => {
   it("clears on Escape unless something else handled the key", () => {
     const { result } = setup();
     act(() => result.current.toggle("a"));
+    // An open dialog that used Escape itself marks the event as prevented.
     const handled = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
     handled.preventDefault();
     act(() => void window.dispatchEvent(handled));

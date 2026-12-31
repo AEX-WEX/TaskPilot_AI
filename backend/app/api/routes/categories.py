@@ -1,3 +1,8 @@
+"""Categories (/categories) and tags (/tags).
+
+Every user starts with a set of default categories and always keeps at least one. The keywords and
+weight of a category are used by the rule engine that sorts and prioritises tasks.
+"""
 from __future__ import annotations
 
 import uuid
@@ -19,9 +24,11 @@ from app.services.taxonomy import slugify
 router = APIRouter(prefix="/categories", tags=["categories"])
 
 
+# Lists categories with task counts for the categories page.
 @router.get("", response_model=list[CategoryWithStatsOut])
 async def list_categories(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     cats = list((await db.execute(select(Category).where(Category.user_id == user.id).order_by(Category.sort_order.asc(), Category.created_at.asc()))).scalars().all())
+    # One query for all tasks, counted in Python below. Subtasks are left out, as in the task lists.
     rows = list(
         (
             await db.execute(
@@ -38,6 +45,7 @@ async def list_categories(user: User = Depends(get_current_user), db: AsyncSessi
             active[cid] = active.get(cid, 0) + 1
             if due is not None and ensure_utc(due) < now:
                 overdue[cid] = overdue.get(cid, 0) + 1
+        # Archived tasks are not counted at all.
         elif status == "completed":
             completed[cid] = completed.get(cid, 0) + 1
     out = []
@@ -54,6 +62,7 @@ async def list_categories(user: User = Depends(get_current_user), db: AsyncSessi
     return out
 
 
+# Adds a category at the end of the list. Returns 409 when the name gives a slug that already exists.
 @router.post("", response_model=CategoryOut, status_code=201)
 async def create_category(data: CategoryCreate, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     base = slugify(data.name)
@@ -75,6 +84,8 @@ async def create_category(data: CategoryCreate, user: User = Depends(get_current
     return cat
 
 
+# Changes only the fields that were sent. The slug stays the same after a rename, because it is used in page
+# links and filters.
 @router.patch("/{category_id}", response_model=CategoryOut)
 async def update_category(category_id: uuid.UUID, data: CategoryUpdate, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     cat = await task_service.get_category_or_404(db, user.id, category_id)
@@ -94,6 +105,7 @@ async def update_category(category_id: uuid.UUID, data: CategoryUpdate, user: Us
     return cat
 
 
+# Deletes a category and moves its tasks to "other", or to the first one left when there is no "other".
 @router.delete("/{category_id}", status_code=204)
 async def delete_category(category_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     cat = await task_service.get_category_or_404(db, user.id, category_id)
@@ -101,17 +113,21 @@ async def delete_category(category_id: uuid.UUID, user: User = Depends(get_curre
     if not others:
         raise BadRequestError("You need at least one category.")
     fallback = next((c for c in others if c.slug == "other"), others[0])
+    # Include tasks in the trash, so they still have a category if they are restored.
     tasks = list((await db.execute(select(Task).where(Task.user_id == user.id, Task.category_id == cat.id).execution_options(**INCLUDE_TRASHED))).unique().scalars().all())
     for t in tasks:
         t.category_id = fallback.id
         t.category = fallback
+        # The user did not choose this category, so the rules may classify the task again later.
         t.category_source = "rule"
         t.category_override = False
+    # Save the moved tasks first: deleting a category empties it on tasks that still point to it.
     await db.flush()
     await db.delete(cat)
     await db.commit()
 
 
+# Saves the order from the "ids" list. Invalid ids and other users' ids are ignored.
 @router.post("/reorder")
 async def reorder_categories(body: dict, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     ids = []
@@ -131,6 +147,7 @@ async def reorder_categories(body: dict, user: User = Depends(get_current_user),
 tags_router = APIRouter(prefix="/tags", tags=["tags"])
 
 
+# Lists tags by name, each with the number of tasks that use it.
 @tags_router.get("")
 async def list_tags(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     tags = list((await db.execute(select(Tag).where(Tag.user_id == user.id).order_by(Tag.name.asc()))).scalars().all())
@@ -148,6 +165,7 @@ async def list_tags(user: User = Depends(get_current_user), db: AsyncSession = D
     return {"items": [{"id": str(t.id), "name": t.name, "count": int(counts.get(t.id, 0))} for t in tags]}
 
 
+# Removes the tag from every task and then deletes it. The tasks stay.
 @tags_router.delete("/{tag_id}", status_code=204)
 async def delete_tag(tag_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     tag = (await db.execute(select(Tag).where(Tag.id == tag_id, Tag.user_id == user.id))).scalar_one_or_none()

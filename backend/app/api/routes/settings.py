@@ -1,3 +1,8 @@
+"""User preferences, data export and import (/settings), and notifications (/notifications).
+
+Notifications are created by the reminder scheduler (``app.workers.scheduler``); the app only reads
+them and marks them as read here.
+"""
 from __future__ import annotations
 
 import uuid
@@ -16,12 +21,14 @@ from app.services.auth import get_preferences
 router = APIRouter(prefix="/settings", tags=["settings"])
 
 
+# The preferences row is created with defaults if the user does not have one yet.
 @router.get("/preferences", response_model=PreferencesOut)
 async def get_prefs(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     pref = await get_preferences(db, user.id)
     return PreferencesOut.model_validate(pref)
 
 
+# Changes only the fields that were sent. Null values are ignored.
 @router.patch("/preferences", response_model=PreferencesOut)
 async def update_prefs(data: PreferencesUpdate, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     pref = await get_preferences(db, user.id)
@@ -31,6 +38,8 @@ async def update_prefs(data: PreferencesUpdate, user: User = Depends(get_current
                  "work_start", "work_end", "workdays"):
         if name in fields and getattr(data, name) is not None:
             setattr(pref, name, getattr(data, name))
+    # Replace the raw weights with a clean copy: known keys only, each between 0 and 3. A bad value becomes
+    # the neutral 1.0.
     if "weights" in fields and data.weights is not None:
         clean = {}
         for k in ("deadline", "impact", "urgency"):
@@ -44,11 +53,13 @@ async def update_prefs(data: PreferencesUpdate, user: User = Depends(get_current
     return PreferencesOut.model_validate(pref)
 
 
+# Everything the user has, as JSON that /settings/import can read back.
 @router.get("/export")
 async def export_data(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     return await export_import.export_user_data(db, user)
 
 
+# mode "merge" adds to the current data. mode "replace" deletes the current data first.
 @router.post("/import", response_model=ImportOut)
 async def import_data(data: ImportIn, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     return await export_import.import_user_data(db, user, data.data, mode=data.mode)
@@ -66,6 +77,7 @@ async def list_notifications(
     return NotificationListOut(items=[NotificationOut.model_validate(n) for n in items], unread_count=unread)
 
 
+# mark_read returns false for an unknown id and for another user's notification.
 @notifications_router.post("/{notification_id}/read")
 async def read_notification(notification_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     ok = await notifications.mark_read(db, user.id, notification_id)

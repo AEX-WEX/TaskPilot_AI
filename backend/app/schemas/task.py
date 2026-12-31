@@ -1,3 +1,8 @@
+"""Request and response shapes for tasks, categories, tags and attachments.
+
+The input schemas also clean the values, so the services can rely on tidy titles, tags and links. In
+the ``...Update`` schemas only the fields that were sent are changed.
+"""
 from __future__ import annotations
 
 import re
@@ -26,6 +31,7 @@ class CategoryOut(BaseModel):
     sort_order: int = 0
 
 
+# completion_rate is between 0 and 1. Archived tasks are not counted.
 class CategoryWithStatsOut(CategoryOut):
     active_count: int = 0
     completed_count: int = 0
@@ -51,6 +57,7 @@ class CategoryCreate(BaseModel):
     @field_validator("keywords")
     @classmethod
     def clean_keywords(cls, v: list[str]) -> list[str]:
+        """Lower-case the keywords, drop empty ones and duplicates, and keep at most 40."""
         seen: list[str] = []
         for k in v:
             k = k.strip().lower()[:60]
@@ -117,6 +124,7 @@ class SubtaskOut(BaseModel):
     completed_at: datetime | None = None
 
 
+# Short form of a linked task, for the "depends on" and "blocks" lists.
 class DependencyRef(BaseModel):
     id: uuid.UUID
     title: str
@@ -136,6 +144,7 @@ class ActivityOut(BaseModel):
     created_at: datetime
 
 
+# Repeat rule: every ``interval`` days, weeks, and so on. days is for weekly rules (0 = Monday).
 class RecurrenceIn(BaseModel):
     freq: Literal["daily", "weekdays", "weekly", "monthly", "yearly"]
     interval: int = Field(default=1, ge=1, le=365)
@@ -149,6 +158,8 @@ class RecurrenceIn(BaseModel):
         return out
 
 
+# Without a category or priority the rule engine chooses one. A value that is sent counts as the user's
+# choice.
 class TaskCreate(BaseModel):
     title: str = Field(min_length=1, max_length=300)
     description: str | None = Field(default=None, max_length=6000)
@@ -167,6 +178,7 @@ class TaskCreate(BaseModel):
     @field_validator("link")
     @classmethod
     def clean_link(cls, v: str | None) -> str | None:
+        """Tidy the address. An empty one becomes None, and anything that is not a web address is refused."""
         if not (v or "").strip():
             return None
         link = normalize_link(v)
@@ -185,6 +197,7 @@ class TaskCreate(BaseModel):
     @field_validator("tags")
     @classmethod
     def clean_tags(cls, v: list[str]) -> list[str]:
+        """Tidy the names and drop duplicates, ignoring upper and lower case. At most 20 tags."""
         out: list[str] = []
         for t in v:
             t = " ".join(t.strip().split())[:32]
@@ -193,6 +206,7 @@ class TaskCreate(BaseModel):
         return out[:20]
 
 
+# Sending null clears fields such as due_at. Leaving the field out keeps its value.
 class TaskUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=300)
     description: str | None = Field(default=None, max_length=6000)
@@ -239,6 +253,7 @@ class TaskUpdate(BaseModel):
         return out[:20]
 
 
+# The full task. Built by ``serialize_tasks`` in the tasks service, which adds the calculated fields.
 class TaskOut(BaseModel):
     id: uuid.UUID
     title: str
@@ -254,6 +269,7 @@ class TaskOut(BaseModel):
     priority_score: int | None = None
     priority_explanation: str | None = None
     priority_factors: list[dict[str, Any]] | None = None
+    # Kept apart from priority, so the UI can show both the final value and the AI's suggestion.
     ai_suggested_priority: int | None = None
     ai_priority_reason: str | None = None
     suggested_due_at: datetime | None = None
@@ -280,10 +296,12 @@ class TaskOut(BaseModel):
     is_overdue: bool = False
     depends_on: list[DependencyRef] = Field(default_factory=list)
     blocks: list[DependencyRef] = Field(default_factory=list)
+    # True while a task in depends_on is not completed yet.
     blocked: bool = False
     subtasks: list[SubtaskOut] = Field(default_factory=list)
     subtask_counts: dict[str, int] = Field(default_factory=lambda: {"done": 0, "total": 0})
     attachments: list[AttachmentOut] = Field(default_factory=list)
+    # None in lists; only filled when a single task is requested.
     activity: list[ActivityOut] | None = None
 
 
@@ -292,15 +310,18 @@ class TaskListOut(BaseModel):
     total: int
 
 
+# "priority", "category" and "due" need a value, which BulkIn in routes/tasks.py adds.
 class TaskBulkIn(BaseModel):
     ids: list[uuid.UUID] = Field(min_length=1, max_length=500)
     action: Literal["complete", "restore", "archive", "unarchive", "delete", "priority", "category", "due", "today", "tomorrow"]
 
     @model_validator(mode="after")
     def check(self):
+        """Accepts everything. The service checks that the action has its value."""
         return self
 
 
+# The ids in their new order.
 class TaskReorderIn(BaseModel):
     ids: list[uuid.UUID] = Field(min_length=1, max_length=1000)
 

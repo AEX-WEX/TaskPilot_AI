@@ -1,11 +1,17 @@
 "use client";
 
+/**
+ * UI state shared across the app: which overlay is open, how the menu looks, list or board view.
+ * Only the menu state is remembered (in localStorage); the rest starts fresh on every page load.
+ */
 import { create } from "zustand";
 
 export type ViewMode = "list" | "board" | "calendar";
+/** "capture" = free text that the AI turns into tasks; "task" = the normal form. */
 export type QuickAddMode = "capture" | "task";
 
 interface UIState {
+  /** The task shown in the detail sheet; null = sheet closed. */
   selectedTaskId: string | null;
   openTask: (id: string) => void;
   closeTask: () => void;
@@ -20,19 +26,24 @@ interface UIState {
   shortcutsOpen: boolean;
   setShortcutsOpen: (open: boolean) => void;
 
+  /** The menu as a drawer on small screens. */
   sidebarOpen: boolean;
   setSidebarOpen: (open: boolean) => void;
 
   /** Desktop menu folded down to icons. Remembered, like the folded groups. */
   navFolded: boolean;
   setNavFolded: (folded: boolean) => void;
+  /** Ids of menu sections the user has folded. */
   closedGroups: string[];
   toggleGroup: (id: string) => void;
+  /** Reads the saved menu state. Called by AppShell after mounting, because the server has no localStorage. */
   loadNav: () => void;
 
+  /** Chosen view per task page, by its `viewKey`. A page without an entry uses its own default. */
   viewModes: Record<string, ViewMode>;
   setViewMode: (key: string, mode: ViewMode) => void;
 
+  /** Goes up by one with each request to focus the search box. */
   focusSearchTick: number;
   requestSearchFocus: () => void;
 }
@@ -80,6 +91,7 @@ export const useUI = create<UIState>((set, get) => ({
   loadNav: () => {
     try {
       const nav = JSON.parse(window.localStorage.getItem(NAV_KEY) ?? "{}");
+      // Check the types: the saved text may be old or edited by hand.
       set({ navFolded: nav.navFolded === true, closedGroups: Array.isArray(nav.closedGroups) ? nav.closedGroups : [] });
     } catch {
       // Nothing usable saved.

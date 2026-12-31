@@ -1,3 +1,4 @@
+"""Request and response shapes for accounts and sign-in. No response contains the password hash."""
 from __future__ import annotations
 
 import uuid
@@ -8,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 
 def _validate_tz(value: str) -> str:
+    """Accept only real IANA timezone names, such as "Asia/Kolkata"."""
     try:
         ZoneInfo(value)
     except Exception as exc:  # noqa: BLE001
@@ -15,6 +17,7 @@ def _validate_tz(value: str) -> str:
     return value
 
 
+# The password limits also stop very long input, which would be slow to hash.
 class RegisterIn(BaseModel):
     email: EmailStr
     name: str = Field(min_length=1, max_length=120)
@@ -35,6 +38,7 @@ class RegisterIn(BaseModel):
         return v
 
 
+# No minimum length here: a short password is simply wrong, not an invalid request.
 class LoginIn(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)
