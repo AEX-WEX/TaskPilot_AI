@@ -7,6 +7,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.application_email import evidence
 from app.agents.pipeline import (
     PAYLOAD_PURPOSES,
     _detect_email_purpose,
@@ -20,7 +21,7 @@ from app.models.task import Attachment, Task
 from app.models.user import User
 from app.schemas.job import EmailDraftUpdate
 
-RESUME_TEXT_LIMIT = 3500
+RESUME_TEXT_LIMIT = 12000
 
 
 async def latest_resume(db: AsyncSession, user_id: uuid.UUID, job_id: uuid.UUID | None) -> Attachment | None:
@@ -58,7 +59,7 @@ async def build_email_facts(
         "location": job.location if job else None,
         "stage": job.stage if job else None,
         "application_link": job.application_link if job else None,
-        "job_description_excerpt": (job.job_description or "")[:1800] or None,
+        "job_description_excerpt": ((job.job_description or "")[:6000] or None) if job else None,
         "applied_at": iso(job.applied_at) if job else None,
         "follow_up_at": iso(job.follow_up_at) if job else None,
         "interview_at": iso(job.interview_at) if job else None,
@@ -68,6 +69,9 @@ async def build_email_facts(
         "task_title": task.title if task else None,
         "task_notes": ((task.notes or task.description or "")[:800] or None) if task else None,
     }
+    if resume and resume.extracted_text and job:
+        highlights = evidence(resume.extracted_text, job.role + " " + (job.job_description or ""))[:8]
+        facts["resume_highlights"] = highlights
     return facts
 
 

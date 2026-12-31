@@ -1124,8 +1124,6 @@ def deterministic_email(facts: dict, purpose: str, tone: str, instructions: str 
     role = facts.get("role") or "the role"
     recruiter = facts.get("recruiter_name")
     greeting_name = recruiter or "Hiring Team"
-    skills = [s for s in (facts.get("skills") or []) if s][:3]
-    resume_excerpt = (facts.get("resume_excerpt") or "").strip()
     if purpose == "thank_you":
         subject = f"Thank you — {role} interview"
         body = (
@@ -1150,12 +1148,8 @@ def deterministic_email(facts: dict, purpose: str, tone: str, instructions: str 
         )
     elif purpose == "application":
         subject = f"Application for {role} — {sender}"
-        highlight = f" My background includes {', '.join(skills)}, which aligns closely with the role." if skills else ""
-        body = (
-            f"Dear {greeting_name},\n\nI am writing to apply for the {role} position at {company}.{highlight} "
-            f"I have attached my resume and would welcome the opportunity to discuss how I can contribute.\n\n"
-            f"Thank you for your time and consideration.\n\nBest regards,\n{sender}"
-        )
+        from app.agents.application_email import application_body
+        body = application_body(facts)
     else:
         subject = f"Following up on the {role} application"
         body = (
@@ -1163,9 +1157,8 @@ def deterministic_email(facts: dict, purpose: str, tone: str, instructions: str 
             "I remain very interested in the role and would be glad to provide any additional information you may need.\n\n"
             f"Thank you for your time.\n\nBest regards,\n{sender}"
         )
-    if instructions:
+    if instructions and purpose != "application":
         body += f"\n\nNote from you: {instructions.strip()[:300]}"
-    _ = resume_excerpt
     return EmailDraftContent(to_email=facts.get("recruiter_email"), subject=subject, body=body)
 
 
@@ -1190,6 +1183,11 @@ async def draft_email_content(
                 schema=EmailDraftContent, task_type="email", max_tokens=1200,
             )
             parsed = res.parsed if isinstance(res.parsed, EmailDraftContent) else EmailDraftContent.model_validate(res.parsed)
+            if purpose == "application":
+                from app.agents.application_email import supported
+                if not supported(parsed.body, facts):
+                    return deterministic_email(facts, purpose, tone, instructions), meta
+                parsed.to_email = facts.get("recruiter_email")
             if parsed.subject.strip() and parsed.body.strip():
                 if not parsed.to_email:
                     parsed.to_email = facts.get("recruiter_email")

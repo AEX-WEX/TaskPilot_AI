@@ -572,3 +572,24 @@ async def test_library_defaults_edits_and_application_copies(client, user):
                                      "document_selection": {"cover_letter": letter}})
         assert refused.status_code == 400
         assert (await foreign.get(f"{API}/jobs")).json()["total"] == 0
+
+
+def test_application_metrics_and_gmail_formatting():
+    import base64
+    from email import policy
+    from email.parser import BytesParser
+    from app.agents.application_email import application_body, evidence, supported
+    from app.integrations.gmail import _encode_message
+
+    resume = "Built a retrieval pipeline for 300+ doctors.\nReduced forecasting error by 23%."
+    facts = {"role": "Forecasting analyst", "resume_excerpt": resume,
+             "resume_highlights": evidence(resume, "Forecasting analyst")}
+    body = application_body(facts)
+    assert body.index("23%") < body.index("300+")
+    assert supported(body, facts)
+    assert not supported(body.replace("23%", "99%"), facts)
+    raw = _encode_message("a@example.com", "b@example.com", "Application", body + "\n<x>")
+    msg = BytesParser(policy=policy.default).parsebytes(base64.urlsafe_b64decode(raw))
+    assert "**" not in msg.get_body(("plain",)).get_content()
+    rich = msg.get_body(("html",)).get_content()
+    assert "<strong>23%</strong>" in rich and "&lt;x&gt;" in rich

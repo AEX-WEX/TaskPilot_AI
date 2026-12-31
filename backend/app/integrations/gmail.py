@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import base64
 import email.message
+import html
+import re
 import mimetypes
 import secrets
 import uuid
@@ -33,7 +35,7 @@ log = get_logger("integrations.gmail")
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
-GMAIL_PROFILE_URL = "https://gmail.googleapis.com/gmail/v1/users/me/profile"
+GOOGLE_USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
 GMAIL_SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
 GMAIL_SCOPES = ["https://www.googleapis.com/auth/gmail.send", "openid", "email"]
 
@@ -131,9 +133,9 @@ async def exchange_code_for_tokens(code: str) -> dict:
 async def fetch_gmail_profile(access_token: str) -> str | None:
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(GMAIL_PROFILE_URL, headers={"Authorization": f"Bearer {access_token}"})
+            resp = await client.get(GOOGLE_USERINFO_URL, headers={"Authorization": f"Bearer {access_token}"})
             if resp.status_code == 200:
-                return resp.json().get("emailAddress")
+                return resp.json().get("email")
     except Exception as exc:  # noqa: BLE001
         log.warning("gmail_profile_fetch_failed", error=str(exc)[:200])
     return None
@@ -210,7 +212,11 @@ def _encode_message(sender: str, to: str, subject: str, body: str, files: list[A
     msg["From"] = sender
     msg["To"] = to
     msg["Subject"] = subject
-    msg.set_content(body)
+    bold = re.compile(r"\*\*([^*\n]+)\*\*")
+    msg.set_content(bold.sub(r"\1", body))
+    if bold.search(body):
+        formatted = bold.sub(r"<strong>\1</strong>", html.escape(body))
+        msg.add_alternative("<div>" + formatted.replace("\n", "<br>") + "</div>", subtype="html")
     for file in files or []:
         mime = mimetypes.guess_type(file.filename)[0] or "application/octet-stream"
         major, minor = mime.split("/", 1)

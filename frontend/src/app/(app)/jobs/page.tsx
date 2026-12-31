@@ -446,7 +446,9 @@ function DraftCard({
               <span className="eyebrow !text-[9.5px] pt-0.5">To</span><span className="break-all font-medium text-ink">{to || "—"}</span>
               <span className="eyebrow !text-[9.5px] pt-0.5">Subject</span><span className="font-medium text-ink">{subject || "—"}</span>
             </div>
-            <div className="mt-3 max-h-[220px] overflow-y-auto whitespace-pre-wrap border-t border-line pt-3 text-[13px] leading-relaxed text-ink-2">{body || "—"}</div>
+            <div className="mt-3 max-h-[220px] overflow-y-auto whitespace-pre-wrap border-t border-line pt-3 text-[13px] leading-relaxed text-ink-2">{body.split(/(\*\*[^*\n]+\*\*)/g).map((part, index) =>
+              index % 2 ? <strong key={index}>{part.slice(2, -2)}</strong> : part
+            )}</div>
           </div>
           {draft.job_application_id && <fieldset className="space-y-1 rounded-xl border border-line p-3">
             <legend className="px-1 text-sm font-semibold">Attachments to send</legend>
@@ -758,7 +760,7 @@ function JobSheet({ jobId, onClose }: { jobId: string | null; onClose: () => voi
                   </div>
                   <div className="mt-2"><Label htmlFor="draft-instructions">Extra instructions (optional)</Label><Input id="draft-instructions" value={instructions} onChange={(e) => setInstructions(e.target.value)} placeholder="e.g. Mention my notice period and available start dates" maxLength={2000} /></div>
                   <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-                    <p className="max-w-sm text-[11.5px] leading-snug text-muted">Drafting uses this job's saved facts. It never invents experience, and it never sends on its own.</p>
+                    <p className="max-w-sm text-[11.5px] leading-snug text-muted">{purpose === "application" ? (job.resume ? `Uses the saved job description and ${job.resume.filename}. Check figures before sending.` : "Add a resume in Documents to include measurable results.") : "Uses saved application details."}</p>
                     <Button variant="signal" size="sm" loading={generating} onClick={() => void generateDraft()}><Sparkles className="h-3.5 w-3.5" /> {generating ? "Writing from job facts…" : "Generate draft"}</Button>
                   </div>
                 </div>
