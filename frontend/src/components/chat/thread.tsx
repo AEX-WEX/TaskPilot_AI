@@ -2,11 +2,13 @@
 
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Bot, Paperclip, Send, Sparkles, Square, X } from "lucide-react";
+import { toast } from "sonner";
+import { Bot, Mic, Paperclip, Send, Sparkles, Square, X } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
 import { useChatActions } from "@/lib/chat";
 import { useConversation } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
+import { appendSpoken, useVoice, VOICE_LANGS, type VoiceLang } from "@/lib/voice";
 import { Button, ErrorState, Skeleton, Spinner, Textarea } from "@/components/ui";
 import { ApprovalCard, MessageBubble, UserBubble } from "@/components/chat/messages";
 import { useChatStore } from "@/stores/chat";
@@ -31,6 +33,8 @@ const ATTACHED_SUGGESTIONS: Suggestion[] = [
   { label: "Summarize these", prompt: "Give me an overview of these", kind: "query" },
 ];
 
+const MAX_LENGTH = 6000;
+
 /** Messages plus the message box. Fills a flex column; used by the side panel and the full page. */
 export function ChatThread({ compact = false }: { compact?: boolean }) {
   const { activeId, input, pasted, attached, sending, deciding, focusTick, setInput, detach } = useChatStore();
@@ -38,6 +42,30 @@ export function ChatThread({ compact = false }: { compact?: boolean }) {
   const detail = useConversation(activeId);
   const scroller = React.useRef<HTMLDivElement>(null);
   const textarea = React.useRef<HTMLTextAreaElement>(null);
+
+  // What was in the box when the microphone was switched on; spoken words go after it.
+  const typed = React.useRef("");
+  const voice = useVoice({
+    onText: (spoken) => setInput(appendSpoken(typed.current, spoken).slice(0, MAX_LENGTH)),
+    onError: (message) => toast.error(message),
+  });
+  const listening = voice.status === "listening";
+
+  function toggleVoice() {
+    if (voice.status === "idle") {
+      typed.current = input;
+      void voice.start();
+    } else void voice.stop();
+    textarea.current?.focus();
+  }
+
+  async function submit() {
+    if (sending) return;
+    // Wait for the last spoken words before sending.
+    if (voice.status !== "idle") await voice.stop();
+    const { input: text, pasted: wasPasted } = useChatStore.getState();
+    if (text.trim()) void send(text, wasPasted);
+  }
 
   const suggestions = useQuery<{ items: Suggestion[] }>({
     queryKey: ["assistant", "suggestions"],
@@ -149,26 +177,42 @@ export function ChatThread({ compact = false }: { compact?: boolean }) {
           className="flex items-end gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            void send(input, pasted);
+            void submit();
           }}
         >
           <Textarea
             ref={textarea}
             onPaste={() => { useChatStore.setState({ pasted: true }); }}
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              voice.cancel(); // editing by hand takes over from the microphone
+              setInput(e.target.value);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                void send(input, pasted);
+                void submit();
               }
             }}
             rows={1}
-            maxLength={6000}
-            placeholder={approval ? "Approve above, or say what to change…" : attached.length ? "Ask about the attached tasks…" : "Ask about your tasks…"}
+            maxLength={MAX_LENGTH}
+            placeholder={listening ? "Listening… speak now" : approval ? "Approve above, or say what to change…" : attached.length ? "Ask about the attached tasks…" : "Ask about your tasks…"}
             aria-label="Message the assistant"
             className="max-h-36 min-h-[42px] flex-1 resize-none rounded-xl py-2.5 text-[14px]"
           />
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            className={cn("!h-[42px] !w-[42px] shrink-0", listening && "!border-orange !bg-orange-soft !text-orange")}
+            aria-label={voice.status === "idle" ? "Speak instead of typing" : "Stop voice typing"}
+            aria-pressed={voice.status !== "idle"}
+            title={voice.status === "idle" ? "Speak instead of typing" : "Stop voice typing"}
+            disabled={voice.status === "finishing" || (!!sending && voice.status === "idle")}
+            onClick={toggleVoice}
+          >
+            {voice.status === "loading" || voice.status === "finishing" ? <Spinner className="h-4 w-4" /> : <Mic className={cn("h-4 w-4", listening && "animate-pulse")} />}
+          </Button>
           {sending ? (
             <Button
               type="button"
@@ -188,7 +232,37 @@ export function ChatThread({ compact = false }: { compact?: boolean }) {
             </Button>
           )}
         </form>
-        {compact ? null : <p className="mt-1.5 px-1 text-[11px] text-muted">Enter to send · Shift+Enter for a new line</p>}
+        <div className="mt-1.5 flex items-center justify-between gap-2 px-1 text-[11px] text-muted">
+          <span role="status">
+            {voice.status === "loading"
+              ? voice.progress === null
+                ? "Getting voice typing ready…"
+                : `Downloading the voice model, first time only… ${voice.progress}%`
+              : listening
+                ? "Listening. Click the mic to stop, then check the text."
+                : voice.status === "finishing"
+                  ? "Finishing…"
+                  : compact
+                    ? null
+                    : "Enter to send · Shift+Enter for a new line"}
+          </span>
+          <label className="flex shrink-0 items-center gap-1">
+            Voice:
+            <select
+              value={voice.lang}
+              disabled={voice.status !== "idle"}
+              onChange={(e) => voice.setLang(e.target.value as VoiceLang)}
+              aria-label="Voice language"
+              className="rounded bg-surface py-0.5 text-[11px] text-ink-2 focus:outline-none focus:ring-2 focus:ring-orange/30 disabled:opacity-60"
+            >
+              {VOICE_LANGS.map((l) => (
+                <option key={l.value} value={l.value}>
+                  {l.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
       </div>
     </>
   );
