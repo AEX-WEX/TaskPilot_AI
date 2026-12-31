@@ -17,7 +17,6 @@ import {
   Plus,
   Sparkles,
   Trophy,
-  Wand2,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -48,10 +47,9 @@ function StatCell({
   const toneClass =
     tone === "orange" ? "text-orange" : tone === "pine" ? "text-pine" : tone === "amber" ? "text-amber" : "text-ink";
   const body = (
-    <div className="px-4 py-3 sm:px-5">
-      <div className="eyebrow !mb-1 !text-[10px]">{label}</div>
-      <div className={cn("font-display text-[26px] font-medium leading-none tracking-[-0.02em]", toneClass)}>{value}</div>
-      {hint ? <div className="mt-1 text-[11.5px] leading-snug text-muted">{hint}</div> : null}
+    <div className="flex items-baseline gap-2 px-4 py-2.5" title={hint}>
+      <span className={cn("font-display text-[20px] font-medium leading-none tracking-[-0.02em]", toneClass)}>{value}</span>
+      <span className="truncate text-[12px] text-muted">{label}</span>
     </div>
   );
   return href ? (
@@ -71,11 +69,11 @@ function SuggestedDueCard() {
   const items = dashboard.data?.suggested_due ?? [];
 
   return (
-    <section className="card p-4 sm:p-5" aria-label="Suggested deadlines">
+    <section className="card p-4" aria-label="Suggested deadlines">
       <SectionHeading
         eyebrow="AI suggestions · not applied yet"
         title="Suggested deadlines"
-        className="mb-3"
+        className="mb-2.5"
         action={
           items.length ? (
             <span className="mono rounded-full bg-amber-soft px-2 py-0.5 text-[10.5px] font-semibold text-amber">{items.length}</span>
@@ -161,18 +159,17 @@ export default function DashboardPage() {
   const maxCat = Math.max(1, ...categories.map((x) => x.active + x.completed));
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3">
       <PageHeader
-        eyebrow={dateLabel}
         title={data.greeting || greetingFor(me.data?.name ?? "there", now)}
-        description="What needs to move today, in the order it matters. Priorities are computed from deadlines, impact and dependencies — and you can override any of them."
+        description={dateLabel}
         actions={
           <>
+            <Button variant="outline" size="sm" onClick={() => ask("What should I focus on right now?")}>
+              What should I focus on?
+            </Button>
             <Button variant="outline" size="sm" onClick={() => ask("Plan the rest of my day")}>
               <ListChecks className="h-3.5 w-3.5" /> Plan my day
-            </Button>
-            <Button variant="signal" size="sm" onClick={() => setQuickAddOpen(true, "capture")}>
-              <Wand2 className="h-3.5 w-3.5" /> Quick capture
             </Button>
           </>
         }
@@ -190,14 +187,13 @@ export default function DashboardPage() {
 
       <CopilotBrief brief={data.copilot_brief} loading={dashboard.isFetching && !data} />
 
-      <div className="grid gap-4 xl:grid-cols-3">
-        <div className="space-y-4 xl:col-span-2">
+      <div className="grid gap-3 xl:grid-cols-3">
+        <div className="space-y-3 xl:col-span-2">
           {/* Today's Runway timeline */}
-          <section className="card p-4 sm:p-5" aria-label="Today's Runway">
+          <section className="card p-4" aria-label="Today's Runway">
             <SectionHeading
-              eyebrow="Scheduled track"
               title="Today's Runway"
-              className="mb-3"
+              className="mb-2.5"
               action={
                 <Link href="/today" className="inline-flex items-center gap-1 text-[12.5px] font-medium text-orange hover:underline">
                   Today <ArrowRight className="h-3.5 w-3.5" />
@@ -224,7 +220,7 @@ export default function DashboardPage() {
             ) : (
               <ol className="relative">
                 {runway.map((t, i) => (
-                  <li key={t.id} className="relative flex gap-3 pb-2.5 last:pb-0">
+                  <li key={t.id} className="relative flex gap-3 pb-1.5 last:pb-0">
                     <div className="relative flex w-[62px] shrink-0 flex-col items-end pt-2.5">
                       <span
                         className={cn(
@@ -254,11 +250,10 @@ export default function DashboardPage() {
           </section>
 
           {/* High priority */}
-          <section className="card p-4 sm:p-5" aria-label="High priority">
+          <section className="card p-4" aria-label="High priority">
             <SectionHeading
-              eyebrow="P0 – P1"
               title="High-priority track"
-              className="mb-3"
+              className="mb-2.5"
               action={
                 <Link href="/high-priority" className="inline-flex items-center gap-1 text-[12.5px] font-medium text-orange hover:underline">
                   View all <ArrowRight className="h-3.5 w-3.5" />
@@ -278,11 +273,10 @@ export default function DashboardPage() {
 
           {/* Inbox + upcoming preview */}
           <div className="grid gap-4 md:grid-cols-2">
-            <section className="card p-4 sm:p-5" aria-label="Inbox">
+            <section className="card p-4" aria-label="Inbox">
               <SectionHeading
-                eyebrow="Unplanned"
                 title="Inbox"
-                className="mb-3"
+                className="mb-2.5"
                 action={<span className="mono text-[11px] text-muted">{c.inbox} waiting</span>}
               />
               {inbox.length === 0 ? (
@@ -299,11 +293,10 @@ export default function DashboardPage() {
               </Link>
             </section>
 
-            <section className="card p-4 sm:p-5" aria-label="Upcoming">
+            <section className="card p-4" aria-label="Upcoming">
               <SectionHeading
-                eyebrow="Ahead"
                 title="Upcoming"
-                className="mb-3"
+                className="mb-2.5"
                 action={<span className="mono text-[11px] text-muted">{c.upcoming} scheduled</span>}
               />
               {upcoming.length === 0 ? (
@@ -323,11 +316,11 @@ export default function DashboardPage() {
         </div>
 
         {/* Right rail */}
-        <div className="space-y-4">
+        <div className="space-y-3">
           <SuggestedDueCard />
 
-          <section className="card p-4 sm:p-5" aria-label="Top ranked">
-            <SectionHeading eyebrow="Focus order" title="Top ranked" className="mb-3" />
+          <section className="card p-4" aria-label="Top ranked">
+            <SectionHeading title="Top ranked" className="mb-2.5" />
             {topRanked.length === 0 ? (
               <p className="text-[13px] text-muted">Add a task and the priority engine will start ranking.</p>
             ) : (
@@ -364,11 +357,10 @@ export default function DashboardPage() {
             )}
           </section>
 
-          <section className="card p-4 sm:p-5" aria-label="Categories">
+          <section className="card p-4" aria-label="Categories">
             <SectionHeading
-              eyebrow="Balance"
               title="Categories"
-              className="mb-3"
+              className="mb-2.5"
               action={
                 <Link href="/categories" className="text-[12px] font-medium text-orange hover:underline">
                   Manage
@@ -410,8 +402,8 @@ export default function DashboardPage() {
             )}
           </section>
 
-          <section className="card p-4 sm:p-5" aria-label="Recent activity">
-            <SectionHeading eyebrow="Ledger" title="Recent activity" className="mb-3" />
+          <section className="card p-4" aria-label="Recent activity">
+            <SectionHeading title="Recent activity" className="mb-2.5" />
             {recent.length === 0 ? (
               <p className="text-[13px] text-muted">Activity from your tasks, AI actions and job applications will appear here.</p>
             ) : (

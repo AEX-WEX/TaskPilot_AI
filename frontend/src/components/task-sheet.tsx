@@ -12,9 +12,11 @@ import {
   CalendarClock,
   Check,
   CheckCircle2,
+  ChevronRight,
   Circle,
   Clock,
   Copy,
+  ExternalLink,
   FileText,
   Flame,
   History,
@@ -113,6 +115,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
   const [title, setTitle] = React.useState("");
   const [description, setDescription] = React.useState("");
   const [notes, setNotes] = React.useState("");
+  const [link, setLink] = React.useState("");
   const [dirty, setDirty] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [savedAt, setSavedAt] = React.useState<Date | null>(null);
@@ -130,6 +133,7 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
       setTitle(task.title);
       setDescription(task.description ?? "");
       setNotes(task.notes ?? "");
+      setLink(task.link ?? "");
       setDirty(false);
       setSaving(false);
       setSavedAt(null);
@@ -207,6 +211,14 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
   const acceptDue = useTaskAction(() => api.post<Task>(`/tasks/${taskId}/suggested-due/accept`), { success: "Suggested deadline applied." });
   const dismissDue = useTaskAction(() => api.post<Task>(`/tasks/${taskId}/suggested-due/dismiss`), { success: "Suggestion dismissed." });
   const patch = useTaskAction((body: Record<string, unknown>) => api.patch<Task>(`/tasks/${taskId}`, body), {});
+  const summarize = useTaskAction(() => api.post<Task>(`/tasks/${taskId}/summarize`), {
+    success: (t) => {
+      qc.setQueryData(["task", taskId], t);
+      setDescription(t.description ?? "");
+      setLink(t.link ?? "");
+      return "Summary written. The original text is under Context.";
+    },
+  });
   const addSubtask = useTaskAction((title: string) => api.post<Task>(`/tasks/${taskId}/subtasks`, { title }), { success: "Subtask added." });
   const uploadAttachment = useTaskAction((file: File) => {
     const fd = new FormData();
@@ -286,7 +298,16 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
   const categoryValue = task.category?.id ?? "";
   const recurrence = task.recurrence;
   const recFreq = recurrence?.freq ?? "none";
+  const original = typeof task.ai_meta?.original_text === "string" ? task.ai_meta.original_text.trim() : "";
+  // A long pasted text is still the whole description, so offer to shorten it.
+  const unsummarised = original.length > 280 && original === description.trim();
   const isDaily = recFreq === "daily" || recFreq === "weekdays";
+
+  function commitLink() {
+    const next = link.trim();
+    if (next === (task!.link ?? "")) return;
+    patch.mutate({ link: next || null }, { onSuccess: (t) => setLink(t.link ?? "") });
+  }
 
   function commitTags(nextText = tagsText) {
     const next = Array.from(
@@ -575,9 +596,52 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
           </div>
         ) : null}
 
+        {/* Link */}
+        <div className="mt-3">
+          <Label htmlFor="ts-link">Link</Label>
+          <div className="flex gap-1.5">
+            <Input
+              id="ts-link"
+              type="url"
+              value={link}
+              onChange={(e) => setLink(e.target.value)}
+              onBlur={commitLink}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+              }}
+              maxLength={2000}
+              placeholder="https://… apply page, form or document"
+            />
+            {task.link ? (
+              <Tip label="Open link">
+                <a
+                  href={task.link}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Open link"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-line bg-surface text-ink-2 transition-colors hover:border-line-strong hover:text-orange"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              </Tip>
+            ) : null}
+          </div>
+        </div>
+
         {/* Description */}
         <section className="mt-5">
-          <SectionLabel icon={<FileText />}>Description</SectionLabel>
+          <SectionLabel
+            icon={<FileText />}
+            right={
+              unsummarised ? (
+                <Button variant="outline" size="xs" onClick={() => summarize.mutate(undefined as never)} loading={summarize.isPending}>
+                  <Sparkles className="h-3 w-3" /> Summarise
+                </Button>
+              ) : null
+            }
+          >
+            Description
+          </SectionLabel>
           <Textarea
             value={description}
             onChange={(e) => {
@@ -588,16 +652,19 @@ function TaskSheetInner({ taskId }: { taskId: string }) {
             rows={3}
             maxLength={6000}
             placeholder="What does done look like? Add context, links or acceptance criteria."
-            className="min-h-[76px] resize-y bg-surface text-[13.5px] leading-relaxed"
+            className="field-sizing-content max-h-80 min-h-[76px] resize-y bg-surface text-[13.5px] leading-relaxed"
           />
         </section>
 
-        {typeof task.ai_meta?.original_text === "string" && (
-          <section className="mt-4">
-            <SectionLabel icon={<FileText />}>Context</SectionLabel>
-            <div className="max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-line bg-surface-2 px-3 py-2 text-[13px] leading-relaxed text-ink-2">{task.ai_meta.original_text}</div>
-          </section>
-        )}
+        {original && original !== description.trim() ? (
+          <details key={task.id} className="group mt-4">
+            <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded text-[11px] font-semibold uppercase tracking-[0.12em] text-muted hover:text-ink [&::-webkit-details-marker]:hidden">
+              <ChevronRight className="h-3.5 w-3.5 transition-transform group-open:rotate-90" /> Context
+              <span className="font-normal normal-case tracking-normal">· original text</span>
+            </summary>
+            <div className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-line bg-surface-2 px-3 py-2 text-[13px] leading-relaxed text-ink-2">{task.ai_meta!.original_text}</div>
+          </details>
+        ) : null}
 
         {/* Notes */}
         <section className="mt-4">

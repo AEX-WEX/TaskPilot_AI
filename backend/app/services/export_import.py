@@ -18,6 +18,7 @@ from app.models.user import User, UserPreference
 from app.schemas.settings import PreferencesOut
 from app.services import tasks as task_service
 from app.services.auth import get_preferences
+from app.services.links import normalize_link
 from app.services.recurrence import clean_streak_state
 from app.services.taxonomy import seed_categories, slugify
 
@@ -65,6 +66,7 @@ async def export_user_data(db: AsyncSession, user: User) -> dict:
             "suggested_due_at": iso(t.suggested_due_at),
             "suggested_due_reason": t.suggested_due_reason,
             "estimate_minutes": t.estimate_minutes,
+            "link": t.link,
             "recurrence": t.recurrence,
             "streak_state": t.streak_state,
             "tags": [tg.name for tg in (t.tags or [])],
@@ -314,6 +316,7 @@ async def import_user_data(db: AsyncSession, user: User, data: dict, *, mode: st
             title=f["title"],
             description=f["description"] if parent is None else (f["description"] or None),
             notes=f["notes"],
+            link=normalize_link(raw["link"]) if isinstance(raw.get("link"), str) else None,
             ai_meta={"original_text": raw["original_text"][:6000]} if isinstance(raw.get("original_text"), str) else None,
             status=f["status"],
             category_id=(parent.category_id if parent is not None else (f["category"].id if f["category"] else None)),

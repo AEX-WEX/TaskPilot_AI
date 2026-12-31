@@ -7,6 +7,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.services.links import normalize_link
+
 HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
@@ -150,6 +152,7 @@ class RecurrenceIn(BaseModel):
 class TaskCreate(BaseModel):
     title: str = Field(min_length=1, max_length=300)
     description: str | None = Field(default=None, max_length=6000)
+    link: str | None = Field(default=None, max_length=2000)
     notes: str | None = Field(default=None, max_length=50000)
     category_id: uuid.UUID | None = None
     priority: int | None = Field(default=None, ge=0, le=3)
@@ -160,6 +163,16 @@ class TaskCreate(BaseModel):
     depends_on: list[uuid.UUID] = Field(default_factory=list)
     recurrence: RecurrenceIn | None = None
     job_application_id: uuid.UUID | None = None
+
+    @field_validator("link")
+    @classmethod
+    def clean_link(cls, v: str | None) -> str | None:
+        if not (v or "").strip():
+            return None
+        link = normalize_link(v)
+        if link is None:
+            raise ValueError("Enter a web address, for example https://example.com/apply")
+        return link
 
     @field_validator("title")
     @classmethod
@@ -183,6 +196,7 @@ class TaskCreate(BaseModel):
 class TaskUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=300)
     description: str | None = Field(default=None, max_length=6000)
+    link: str | None = Field(default=None, max_length=2000)
     notes: str | None = Field(default=None, max_length=50000)
     category_id: uuid.UUID | None = None
     priority: int | None = Field(default=None, ge=0, le=3)
@@ -191,6 +205,16 @@ class TaskUpdate(BaseModel):
     tags: list[str] | None = None
     recurrence: RecurrenceIn | None = None
     depends_on: list[uuid.UUID] | None = None
+
+    @field_validator("link")
+    @classmethod
+    def clean_link(cls, v: str | None) -> str | None:
+        if not (v or "").strip():
+            return None
+        link = normalize_link(v)
+        if link is None:
+            raise ValueError("Enter a web address, for example https://example.com/apply")
+        return link
 
     @field_validator("title")
     @classmethod
@@ -219,6 +243,7 @@ class TaskOut(BaseModel):
     id: uuid.UUID
     title: str
     description: str | None = None
+    link: str | None = None
     notes: str | None = None
     status: str
     priority: int

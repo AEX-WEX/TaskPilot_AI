@@ -10,6 +10,7 @@ import {
   Archive,
   BarChart3,
   BriefcaseBusiness,
+  CalendarClock,
   CalendarDays,
   CheckCircle2,
   ChevronRight,
@@ -22,6 +23,8 @@ import {
   Menu as MenuIcon,
   MessageSquare,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Search,
   Settings,
@@ -65,35 +68,57 @@ interface NavItem {
   tone?: "orange";
 }
 
-function NavLink({ item, active, onNavigate }: { item: NavItem; active: boolean; onNavigate?: () => void }) {
+function NavLink({ item, active, folded, onNavigate }: { item: NavItem; active: boolean; folded: boolean; onNavigate?: () => void }) {
   const Icon = item.icon;
-  return (
+  const link = (
     <Link
       href={item.href}
       onClick={onNavigate}
       aria-current={active ? "page" : undefined}
+      aria-label={folded ? item.label : undefined}
       className={cn(
-        "group flex items-center gap-2.5 rounded-lg px-2.5 py-[7px] text-[13.5px] font-medium transition-colors",
+        "group relative flex h-[31px] items-center gap-2.5 rounded-lg text-[13px] font-medium transition-colors",
+        folded ? "justify-center" : "px-2.5",
         active ? "bg-ink text-paper shadow-sm" : "text-ink-2 hover:bg-surface-2 hover:text-ink",
       )}
     >
       <Icon className={cn("h-4 w-4 shrink-0", active ? "text-paper" : "text-muted group-hover:text-ink-2")} />
-      <span className="flex-1 truncate">{item.label}</span>
-      {item.badge ? (
+      {folded ? null : <span className="flex-1 truncate">{item.label}</span>}
+      {!item.badge ? null : folded ? (
+        <span aria-hidden className={cn("absolute right-1.5 top-1 h-1.5 w-1.5 rounded-full", item.tone === "orange" ? "bg-orange" : "bg-muted")} />
+      ) : (
         <span
           className={cn(
             "mono rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none",
-            active
-              ? "bg-paper/15 text-paper"
-              : item.tone === "orange"
-                ? "bg-orange-soft text-orange"
-                : "bg-surface-2 text-muted",
+            active ? "bg-paper/15 text-paper" : item.tone === "orange" ? "bg-orange-soft text-orange" : "bg-surface-2 text-muted",
           )}
         >
           {item.badge > 99 ? "99+" : item.badge}
         </span>
-      ) : null}
+      )}
     </Link>
+  );
+  return folded ? <Tip label={item.badge ? `${item.label} (${item.badge})` : item.label} side="right">{link}</Tip> : link;
+}
+
+/** A titled part of the menu that can be closed. In the folded menu it is just a divider. */
+function NavGroup({ id, label, folded, action, children }: { id: string; label: string; folded: boolean; action?: React.ReactNode; children: React.ReactNode }) {
+  const closed = useUI((s) => s.closedGroups.includes(id));
+  const toggle = useUI((s) => s.toggleGroup);
+  const listId = React.useId();
+  if (folded) return <div className="mt-2 space-y-0.5 border-t border-line pt-2">{children}</div>;
+  return (
+    <div className="mt-3">
+      <div className="flex items-center justify-between px-2.5">
+        <button type="button" aria-expanded={!closed} aria-controls={listId} onClick={() => toggle(id)} className="eyebrow flex items-center gap-1.5 py-1 hover:text-ink">
+          <ChevronRight aria-hidden className={cn("h-3 w-3 transition-transform", !closed && "rotate-90")} /> {label}
+        </button>
+        {action}
+      </div>
+      <div id={listId} hidden={closed} className="mt-0.5 space-y-0.5">
+        {children}
+      </div>
+    </div>
   );
 }
 
@@ -104,11 +129,11 @@ function toggleChat() {
   else setOpen(!open);
 }
 
-function ChatNavButton({ onNavigate }: { onNavigate?: () => void }) {
+function ChatNavButton({ folded, onNavigate }: { folded: boolean; onNavigate?: () => void }) {
   const onPage = usePathname() === "/assistant";
   const open = useChatStore((s) => s.open);
   const working = useChatStore((s) => !!s.sending);
-  return (
+  const button = (
     <button
       type="button"
       onClick={() => {
@@ -116,148 +141,154 @@ function ChatNavButton({ onNavigate }: { onNavigate?: () => void }) {
         toggleChat();
       }}
       aria-pressed={open || onPage}
+      aria-label={folded ? "Chat" : undefined}
       className={cn(
-        "group mb-2 flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-[7px] text-[13.5px] font-medium transition-colors",
+        "group flex h-[34px] w-full items-center gap-2.5 rounded-lg border text-[13px] font-medium transition-colors",
+        folded ? "justify-center" : "px-2.5",
         open || onPage ? "border-orange/40 bg-orange-soft text-orange" : "border-line bg-surface text-ink hover:border-line-strong hover:bg-surface-2",
       )}
     >
-      <MessageSquare className="h-4 w-4 shrink-0 text-orange" />
-      <span className="flex-1 text-left">Chat</span>
-      {working ? <Spinner className="h-3.5 w-3.5" /> : <span className="mono text-[10px] text-muted">Ctrl J</span>}
+      {folded && working ? <Spinner className="h-3.5 w-3.5" /> : <MessageSquare className="h-4 w-4 shrink-0 text-orange" />}
+      {folded ? null : (
+        <>
+          <span className="flex-1 text-left">Chat</span>
+          {working ? <Spinner className="h-3.5 w-3.5" /> : <span className="mono text-[10px] text-muted">Ctrl J</span>}
+        </>
+      )}
     </button>
   );
+  return folded ? <Tip label="Chat (Ctrl J)" side="right">{button}</Tip> : button;
 }
 
+const MAX_MENU_CATEGORIES = 7;
+
+/** The menu. `onNavigate` is only passed in the mobile drawer, which can't be folded. */
 function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const dashboard = useDashboard();
   const categories = useCategories();
   const ai = useAISettings();
+  const navFolded = useUI((s) => s.navFolded);
+  const setNavFolded = useUI((s) => s.setNavFolded);
+  const inDrawer = !!onNavigate;
+  const folded = navFolded && !inDrawer;
   const counts = dashboard.data?.counts;
 
   const isActive = (href: string) => (href === "/dashboard" ? pathname === href : pathname === href || pathname.startsWith(`${href}/`));
 
-  const main: NavItem[] = [
+  const tasks: NavItem[] = [
     { href: "/dashboard", label: "Today's Runway", icon: Sun },
     { href: "/inbox", label: "Inbox", icon: Inbox, badge: counts?.inbox },
     { href: "/today", label: "Today", icon: Clock, badge: counts?.due_today },
-    { href: "/upcoming", label: "Upcoming", icon: CalendarDays, badge: counts?.upcoming },
+    { href: "/upcoming", label: "Upcoming", icon: CalendarClock, badge: counts?.upcoming },
     { href: "/high-priority", label: "High Priority", icon: Flame, badge: counts?.high_priority, tone: "orange" },
     { href: "/all", label: "All Tasks", icon: ListTodo },
     { href: "/calendar", label: "Calendar", icon: CalendarDays },
+    { href: "/finished", label: "Finished", icon: CheckCircle2 },
+    { href: "/archived", label: "Archived", icon: Archive },
+    { href: "/trash", label: "Trash", icon: Trash2 },
   ];
 
-  const workspace: NavItem[] = [
+  const jobs: NavItem[] = [
     { href: "/jobs", label: "Job Applications", icon: BriefcaseBusiness },
     { href: "/analytics", label: "Analytics", icon: BarChart3 },
   ];
 
-  const bottom: NavItem[] = [
-    { href: "/finished", label: "Finished", icon: CheckCircle2 },
-    { href: "/archived", label: "Archived", icon: Archive },
-    { href: "/trash", label: "Trash", icon: Trash2 },
-    { href: "/settings", label: "Settings", icon: Settings },
-  ];
+  const links = (items: NavItem[]) =>
+    items.map((item) => <NavLink key={item.href} item={item} active={isActive(item.href)} folded={folded} onNavigate={onNavigate} />);
 
-  const [categoriesOpen, setCategoriesOpen] = React.useState(true);
-  const categoryListId = React.useId();
-  const cats = (categories.data ?? []).slice(0, 9);
+  // Only the categories in use, so the menu stays short. The rest are under "All".
+  const cats = (categories.data ?? []).filter((c) => c.active_count || pathname === `/categories/${c.slug}`).slice(0, MAX_MENU_CATEGORIES);
+  const model = (ai.data?.active_model ?? ai.data?.local_model ?? "").split("/").pop();
+  const settingsActive = isActive("/settings");
+  const FoldIcon = folded ? PanelLeftOpen : PanelLeftClose;
+
+  const settings = (
+    <Link
+      href="/settings"
+      onClick={onNavigate}
+      aria-current={settingsActive ? "page" : undefined}
+      aria-label={folded ? "Settings" : undefined}
+      className={cn(
+        "group flex h-9 items-center gap-2.5 rounded-lg text-[13px] font-medium transition-colors",
+        folded ? "justify-center" : "px-2.5",
+        settingsActive ? "bg-ink text-paper" : "text-ink-2 hover:bg-surface-2 hover:text-ink",
+      )}
+    >
+      <Settings className={cn("h-4 w-4 shrink-0", settingsActive ? "text-paper" : "text-muted")} />
+      {folded ? null : (
+        <>
+          <span>Settings</span>
+          <span className="mono ml-auto min-w-0 truncate text-[10px] font-normal opacity-70" title={model ? `AI model: ${model}` : undefined}>
+            {model}
+          </span>
+        </>
+      )}
+    </Link>
+  );
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center gap-2.5 px-4 pb-3 pt-4">
-        <BrandMark />
-        <div className="min-w-0">
-          <Link href="/dashboard" onClick={onNavigate} className="block truncate font-display text-[17px] font-semibold leading-tight tracking-tight text-ink">
-            TaskPilot AI
-          </Link>
-          <div className="eyebrow !text-[9.5px]">Runway Edition</div>
-        </div>
+      <div className={cn("flex items-center gap-2.5 py-3", folded ? "flex-col px-2" : "px-3")}>
+        <Link href="/dashboard" onClick={onNavigate} aria-label="TaskPilot AI, go to Today's Runway" className="flex min-w-0 items-center gap-2.5">
+          <BrandMark />
+          {folded ? null : <span className="truncate font-display text-[17px] font-semibold tracking-tight text-ink">TaskPilot AI</span>}
+        </Link>
+        {inDrawer ? null : (
+          <Tip label={folded ? "Expand menu ( [ )" : "Collapse menu ( [ )"} side="right">
+            <button
+              type="button"
+              aria-label={folded ? "Expand menu" : "Collapse menu"}
+              onClick={() => setNavFolded(!folded)}
+              className={cn("flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted transition-colors hover:bg-surface-2 hover:text-ink", !folded && "ml-auto")}
+            >
+              <FoldIcon className="h-4 w-4" />
+            </button>
+          </Tip>
+        )}
       </div>
 
-      <div className="px-3 pb-2">
-        <button
-          type="button"
-          onClick={() => {
-            onNavigate?.();
-            // open palette after the drawer closes
-            window.setTimeout(() => useUI.getState().setCommandOpen(true), onNavigate ? 120 : 0);
-          }}
-          className="flex w-full items-center gap-2 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-[12.5px] text-muted transition-colors hover:border-line-strong hover:text-ink-2"
+      <nav className={cn("flex-1 overflow-y-auto pb-3", folded ? "px-2" : "px-3")} aria-label="Main navigation">
+        <ChatNavButton folded={folded} onNavigate={onNavigate} />
+        <NavGroup id="tasks" label="Tasks" folded={folded}>{links(tasks)}</NavGroup>
+        <NavGroup id="jobs" label="Jobs" folded={folded}>{links(jobs)}</NavGroup>
+        <NavGroup
+          id="categories"
+          label="Categories"
+          folded={folded}
+          action={
+            <Link href="/categories" onClick={onNavigate} aria-label="All categories" className="text-[11px] font-medium text-muted hover:text-orange">
+              All
+            </Link>
+          }
         >
-          <Search className="h-3.5 w-3.5" />
-          <span className="flex-1 text-left">Search or jump…</span>
-          <span className="mono rounded border border-line bg-surface-2 px-1 text-[10px]">Ctrl K</span>
-        </button>
-      </div>
-
-      <nav className="flex-1 overflow-y-auto px-3 pb-4" aria-label="Main navigation">
-        <ChatNavButton onNavigate={onNavigate} />
-        <div className="space-y-0.5">{main.map((item) => <NavLink key={item.href} item={item} active={isActive(item.href)} onNavigate={onNavigate} />)}</div>
-
-        <div className="mt-5 flex items-center justify-between px-2.5">
-          <button type="button" aria-expanded={categoriesOpen} aria-controls={categoryListId}
-            onClick={() => setCategoriesOpen(!categoriesOpen)} className="eyebrow flex items-center gap-1.5 py-1 hover:text-ink">
-            <ChevronRight aria-hidden className={cn("h-3 w-3 transition-transform", categoriesOpen && "rotate-90")} /> Categories
-          </button>
-          <Link href="/categories" onClick={onNavigate} className="text-[11px] font-medium text-muted hover:text-orange">
-            Manage
-          </Link>
-        </div>
-        <div id={categoryListId} hidden={!categoriesOpen} className="mt-1.5 space-y-0.5">
-          {cats.map((c) => {
-            const href = `/categories/${c.slug}`;
-            const active = pathname === href;
-            return (
-              <Link
-                key={c.id}
-                href={href}
-                onClick={onNavigate}
-                aria-current={active ? "page" : undefined}
-                className={cn(
-                  "flex items-center gap-2.5 rounded-lg px-2.5 py-[6px] text-[13px] transition-colors",
-                  active ? "bg-surface-2 font-medium text-ink" : "text-ink-2 hover:bg-surface-2/70 hover:text-ink",
-                )}
-              >
-                <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: c.color }} />
-                <span className="flex-1 truncate">{c.name}</span>
-                {c.active_count ? <span className="mono text-[10.5px] text-muted">{c.active_count}</span> : null}
-              </Link>
-            );
-          })}
-          <Link
-            href="/categories"
-            onClick={onNavigate}
-            className="flex items-center gap-2 rounded-lg px-2.5 py-[6px] text-[12.5px] text-muted transition-colors hover:bg-surface-2/70 hover:text-ink"
-          >
-            <FolderKanban className="h-3.5 w-3.5" /> All categories
-            <ChevronRight className="ml-auto h-3 w-3" />
-          </Link>
-        </div>
-
-        <div className="mt-5 px-2.5">
-          <span className="eyebrow">Workspace</span>
-        </div>
-        <div className="mt-1.5 space-y-0.5">{workspace.map((item) => <NavLink key={item.href} item={item} active={isActive(item.href)} onNavigate={onNavigate} />)}</div>
+          {folded
+            ? links([{ href: "/categories", label: "Categories", icon: FolderKanban }])
+            : cats.map((c) => {
+                const href = `/categories/${c.slug}`;
+                const active = pathname === href;
+                return (
+                  <Link
+                    key={c.id}
+                    href={href}
+                    onClick={onNavigate}
+                    aria-current={active ? "page" : undefined}
+                    className={cn(
+                      "flex h-[28px] items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] transition-colors",
+                      active ? "bg-surface-2 font-medium text-ink" : "text-ink-2 hover:bg-surface-2/70 hover:text-ink",
+                    )}
+                  >
+                    <span className="mx-1 h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: c.color }} />
+                    <span className="flex-1 truncate">{c.name}</span>
+                    {c.active_count ? <span className="mono text-[10.5px] text-muted">{c.active_count}</span> : null}
+                  </Link>
+                );
+              })}
+        </NavGroup>
       </nav>
 
-      <div className="border-t border-line px-3 py-3">
-        <div className="space-y-0.5">{bottom.map((item) => <NavLink key={item.href} item={item} active={isActive(item.href)} onNavigate={onNavigate} />)}</div>
-        <Link
-          href="/settings"
-          onClick={onNavigate}
-          className="mt-2.5 flex items-center gap-2.5 rounded-xl border border-line bg-surface-2/60 px-2.5 py-2 transition-colors hover:border-line-strong"
-        >
-          <span className={cn("flex h-7 w-7 items-center justify-center rounded-full", ai.data?.mode === "local_only" || !ai.data ? "bg-pine-soft text-pine" : "bg-aster-soft text-aster")}>
-            <Sparkles className="h-3.5 w-3.5" />
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-[12px] font-medium text-ink">
-              {ai.data?.mode === "cloud_preferred" ? "Cloud preferred" : ai.data?.mode === "local_preferred" ? "Local preferred" : "Local only"}
-            </span>
-            <span className="mono block truncate text-[10.5px] text-muted">{(ai.data?.active_model ?? ai.data?.local_model ?? "").split("/").pop()}</span>
-          </span>
-        </Link>
+      <div className={cn("border-t border-line py-2", folded ? "px-2" : "px-3")}>
+        {folded ? <Tip label="Settings" side="right">{settings}</Tip> : settings}
       </div>
     </div>
   );
@@ -343,6 +374,11 @@ function useGlobalShortcuts() {
         pendingG = now;
         return;
       }
+      if (key === "[") {
+        e.preventDefault();
+        state.setNavFolded(!state.navFolded);
+        return;
+      }
       if (key === "n") {
         e.preventDefault();
         state.setQuickAddOpen(true, "task");
@@ -396,7 +432,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { resolvedTheme, setTheme } = useTheme();
   const chatOpen = useChatStore((s) => s.open) && pathname !== "/assistant";
   const [mounted, setMounted] = React.useState(false);
-  React.useEffect(() => setMounted(true), []);
+  const navFolded = useUI((s) => s.navFolded);
+  React.useEffect(() => {
+    setMounted(true);
+    useUI.getState().loadNav();
+  }, []);
   useGlobalShortcuts();
 
   const unauthorised = me.isError && me.error instanceof ApiError && me.error.status === 401;
@@ -467,9 +507,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const isDark = mounted && resolvedTheme === "dark";
 
   return (
-    <div className={cn("relative z-10 min-h-screen lg:grid lg:grid-cols-[264px_minmax(0,1fr)]", chatOpen && "xl:pr-[400px]")}>
+    <div className={cn("relative z-10 min-h-screen lg:grid lg:grid-cols-[var(--nav-w)_minmax(0,1fr)]", chatOpen && "xl:pr-[400px]")}>
       {/* Desktop sidebar */}
-      <aside className="sticky top-0 hidden h-screen border-r border-line bg-paper-2/70 backdrop-blur lg:block">
+      <aside data-nav-folded={navFolded ? "" : undefined} className="sticky top-0 hidden h-screen border-r border-line bg-paper-2/70 backdrop-blur lg:block">
         <SidebarContent />
       </aside>
 
@@ -575,9 +615,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <main className="min-w-0 flex-1 px-4 pb-16 pt-6 sm:px-6 lg:px-8 lg:pt-8">{children}</main>
+        <main className="min-w-0 flex-1 px-4 pb-16 pt-5 sm:px-6 lg:px-8">{children}</main>
 
-        <footer className="border-t border-line px-4 py-4 text-[11.5px] text-muted sm:px-6 lg:px-8">
+        <footer className="border-t border-line px-4 py-3 text-[11px] text-muted sm:px-6 lg:px-8">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>TaskPilot AI · local-first task command centre · your data stays on this machine unless you enable a cloud provider.</span>
             <span className="mono text-[10.5px] uppercase tracking-[0.14em]">Runway · {new Date().getFullYear()}</span>

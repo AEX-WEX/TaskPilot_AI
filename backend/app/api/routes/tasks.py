@@ -10,9 +10,11 @@ from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents import pipeline
 from app.api.deps import get_current_user
 from app.core.db import get_db
-from app.core.errors import BadRequestError, NotFoundError
+from app.core.errors import BadRequestError, NotFoundError, ProviderUnavailableError
+from app.llm_providers.base import ProviderChainError
 from app.models.task import Attachment, Task, TaskActivity
 from app.models.user import User
 from app.schemas.task import AttachmentOut, TaskBulkIn, TaskCreate, TaskListOut, TaskOut, TaskReorderIn, TaskUpdate
@@ -57,9 +59,27 @@ async def list_tasks(
     )
 
 
+async def _summarize(db: AsyncSession, user: User, task: Task) -> Task:
+    text = (task.ai_meta or {}).get("original_text") or task.description
+    if not (text or "").strip():
+        raise BadRequestError("There is no text to summarise.")
+    description, link = await pipeline.summarize_post(db, user, task.title, text)
+    changes = {"description": description or text}
+    if link and not task.link:
+        changes["link"] = link
+    if not (task.ai_meta or {}).get("original_text"):
+        task.ai_meta = {**(task.ai_meta or {}), "original_text": text}
+    return await task_service.update_task(db, user, task, TaskUpdate(**changes))
+
+
 @router.post("", response_model=TaskOut, status_code=201)
 async def create_task(data: TaskCreate, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     task = await task_service.create_task(db, user, data)
+    if pipeline.looks_like_pasted_post(data.description or ""):
+        try:
+            task = await _summarize(db, user, task)
+        except ProviderChainError:
+            pass  # no model right now: the pasted text stays as the description
     return await task_service.serialize_task(db, user.id, task)
 
 
@@ -187,6 +207,17 @@ async def override_priority(task_id: uuid.UUID, data: PriorityIn, user: User = D
 async def reset_priority(task_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     task = await task_service.get_task_or_404(db, user, task_id)
     task = await task_service.reset_priority_override(db, user, task)
+    return await task_service.serialize_task(db, user.id, task, include_activity=True)
+
+
+@router.post("/{task_id}/summarize", response_model=TaskOut)
+async def summarize_task(task_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """Replace a pasted text in the description with a short summary. The text itself is kept as context."""
+    task = await task_service.get_task_or_404(db, user, task_id)
+    try:
+        task = await _summarize(db, user, task)
+    except ProviderChainError as exc:
+        raise ProviderUnavailableError("No AI model could write a summary right now. Try again in a moment.") from exc
     return await task_service.serialize_task(db, user.id, task, include_activity=True)
 
 

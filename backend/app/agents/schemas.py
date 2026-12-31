@@ -16,6 +16,7 @@ RecurrenceFreq = Literal["daily", "weekdays", "weekly", "monthly", "yearly"]
 class ExtractedTaskDraft(BaseModel):
     title: str = Field(description="Concise imperative task title, at most 12 words, no trailing period.")
     description: str | None = Field(default=None, description="Extra detail worth keeping, or null.")
+    link: str | None = Field(default=None, description="The web link to act on, such as the apply form, copied exactly from the user's text. Null if there is none.")
     source_phrase: str | None = Field(
         default=None,
         description="Exact fragment copied verbatim from the user's message that describes this task. Used to resolve dates.",
@@ -86,6 +87,7 @@ class PlanAction(BaseModel):
     depends_on_task_id: str | None = Field(default=None, description="UUID of the prerequisite task (add_dependency only).")
     title: str | None = Field(default=None, description="Title (create_task) or new title (update_task).")
     description: str | None = Field(default=None, description="Description for create_task or update_task.")
+    link: str | None = Field(default=None, description="The web link to act on, such as the apply form, copied exactly from the user's text. Null if there is none.")
     priority: int | None = Field(default=None, description="0-3 priority for create_task or update_task.")
     due_at: str | None = Field(default=None, description="ISO-8601 due datetime with timezone (e.g. 2026-12-28T17:00:00+00:00).")
     estimate_minutes: int | None = Field(default=None, description="Effort estimate in minutes.")
@@ -104,6 +106,12 @@ class PlanProposal(BaseModel):
     summary: str = Field(description="2-4 sentence summary of the approach. Plain text or simple markdown.")
     actions: list[PlanAction] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+
+
+class PostSummary(BaseModel):
+    """What a task needs to keep from a long pasted text."""
+    description: str = Field(description="Short summary in your own words.")
+    link: str | None = Field(default=None, description="The web link to act on, such as the apply form, copied exactly from the user's text. Null if there is none.")
 
 
 class ChangeRequest(BaseModel):

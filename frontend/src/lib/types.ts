@@ -104,6 +104,7 @@ export interface Task {
   suggested_due_reason: string | null;
   due_at: string | null;
   estimate_minutes: number | null;
+  link?: string | null;
   recurrence: Recurrence | null;
   /** Times done in a row; only on repeating tasks. */
   streak?: { current: number; best: number } | null;

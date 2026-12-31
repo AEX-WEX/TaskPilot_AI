@@ -31,6 +31,7 @@ from app.agents.schemas import (
     ExtractedTaskDraft,
     JDExtraction,
     PlanProposal,
+    PostSummary,
     PriorityAssessment,
     TaskExtraction,
 )
@@ -38,6 +39,7 @@ from app.core.logging import get_logger
 from app.core.timeutil import ensure_utc, get_zone, iso, utcnow
 from app.llm_providers.base import ProviderChainError
 from app.llm_providers.router import router
+from app.services.links import match_link, pick_link
 from app.models.enums import PRIORITY_CODES
 from app.models.job import EmailDraft, JobApplication
 from app.models.task import Category, Task, TaskDependency
@@ -271,6 +273,7 @@ def _llm_draft_from(
     draft: dict[str, Any] = {
         "title": title,
         "description": (lt.description or None),
+        "link": match_link(text, lt.link),
         "category_slug": None,
         "category_source": None,
         "due_at": None,
@@ -426,6 +429,15 @@ def looks_like_pasted_post(text: str) -> bool:
     return todo_like < len(lines) / 2
 
 
+async def summarize_post(db: AsyncSession, user: User, title: str, text: str) -> tuple[str, str | None]:
+    """A short description of a pasted text and the link to act on. Raises ProviderChainError without a model."""
+    res = await router.complete(
+        db, user, messages=prompts.post_summary_messages(title, text), schema=PostSummary, task_type="summary", max_tokens=700,
+    )
+    parsed = res.parsed if isinstance(res.parsed, PostSummary) else PostSummary.model_validate(res.parsed)
+    return parsed.description.strip()[:2000], pick_link(text, parsed.link)
+
+
 async def extract_drafts(
     db: AsyncSession,
     user: User,
@@ -486,6 +498,8 @@ async def extract_drafts(
     _resolve_after_offsets(drafts, now)
     # Hard cap to keep things sane
     drafts = drafts[:15]
+    if len(drafts) == 1 and not drafts[0].get("link"):
+        drafts[0]["link"] = pick_link(text)
     # Dependencies must point backwards to an earlier draft only.
     for i, d in enumerate(drafts):
         dep = d.get("depends_on_index")
@@ -689,7 +703,9 @@ async def persist_drafts(
         task = await task_service.insert_task(
             db, user,
             title=d["title"],
-            description=original_text if pasted else d.get("description") or None,
+            # The model's summary; the full text stays in ai_meta. Without a model the text itself is all we have.
+            description=(d.get("description") if meta.get("used_ai") or not pasted else None) or (original_text if pasted else None),
+            link=d.get("link"),
             category=cat,
             category_source=d.get("category_source") if d.get("category_source") in ("ai", "rule") else "rule",
             category_override=False,
@@ -809,8 +825,11 @@ async def sanitize_plan(
     *,
     categories: list[Category],
     now: datetime,
+    link_text: str = "",
 ) -> dict:
-    """Validate a plan against the user's real data and return a JSON-serialisable plan."""
+    """Validate a plan against the user's real data and return a JSON-serialisable plan.
+
+    ``link_text`` is what the user wrote; links that aren't in it are dropped."""
     if isinstance(proposal, dict):
         proposal = PlanProposal.model_validate(proposal)
     from sqlalchemy import select as sa_select
@@ -863,6 +882,9 @@ async def sanitize_plan(
                     continue
             if a.get("description") is not None:
                 clean["description"] = str(a["description"])[:2000]
+            link = match_link(link_text, a.get("link"))
+            if link:
+                clean["link"] = link
             if a.get("priority") is not None:
                 try:
                     p = int(a["priority"])
@@ -929,6 +951,8 @@ def plan_action_label(action: dict) -> str:
         bits = []
         if action.get("title"):
             bits.append(f"rename to “{action['title']}”")
+        if action.get("link"):
+            bits.append("set the link")
         if action.get("category_slug"):
             bits.append(f"category → {action['category_slug']}")
         if action.get("estimate_minutes"):
@@ -984,7 +1008,8 @@ async def execute_plan_actions(
                 cat = by_slug.get(action.get("category_slug") or "")
                 task = await task_service.insert_task(
                     db, user, title=action.get("title") or "New task",
-                    description=original_text if pasted else action.get("description"),
+                    description=action.get("description") or (original_text if pasted else None),
+                    link=action.get("link"),
                     category=cat, category_source="user" if cat else None, category_override=bool(cat),
                     priority=action.get("priority") if action.get("priority") is not None else None,
                     priority_override=action.get("priority") is not None,
@@ -1009,6 +1034,8 @@ async def execute_plan_actions(
                     data["title"] = action["title"]
                 if action.get("description") is not None:
                     data["description"] = action["description"]
+                if action.get("link"):
+                    data["link"] = action["link"]
                 if action.get("priority") is not None:
                     data["priority"] = int(action["priority"])
                 if action.get("due_at"):

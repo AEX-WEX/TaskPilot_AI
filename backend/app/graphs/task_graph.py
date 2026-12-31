@@ -33,6 +33,7 @@ from app.llm_providers.router import router
 from app.models.task import Category, Task
 from app.services import email as email_service
 from app.services.context import build_context
+from app.services.links import pick_link
 
 log = get_logger("graphs.task")
 
@@ -450,7 +451,7 @@ async def task_planning(state: AgentState, config) -> dict:
             schema=PlanProposal, task_type="plan", max_tokens=1600,
         )
         proposal = res.parsed if isinstance(res.parsed, PlanProposal) else PlanProposal.model_validate(res.parsed)
-        plan = await pipeline.sanitize_plan(db, user, proposal, categories=cats, now=now)
+        plan = await pipeline.sanitize_plan(db, user, proposal, categories=cats, now=now, link_text=_link_text(state))
         plan["generated_by"] = f"{res.provider}:{res.model}"
         stage.update(provider=res.provider, used_ai=True, model=res.model, fallback_used=res.fallback_used)
         for w in plan.get("warnings") or []:
@@ -463,7 +464,7 @@ async def task_planning(state: AgentState, config) -> dict:
         stage["errors"].append({"provider": "plan", "kind": "error", "message": str(exc)[:200]})
     if plan is None:
         det = deterministic_plan(context, now, tz)
-        plan = await pipeline.sanitize_plan(db, user, det, categories=cats, now=now)
+        plan = await pipeline.sanitize_plan(db, user, det, categories=cats, now=now, link_text=_link_text(state))
         plan["generated_by"] = "rules"
         stage["notes"].append("Plan built with the built-in rules engine.")
     # Goals the user explicitly names in a planning request ("…to learn LangGraph and apply to three
@@ -487,7 +488,7 @@ async def task_planning(state: AgentState, config) -> dict:
             "warnings": plan.get("warnings") or [],
         }
         generated_by = plan.get("generated_by")
-        plan = await pipeline.sanitize_plan(db, user, merged, categories=cats, now=now)
+        plan = await pipeline.sanitize_plan(db, user, merged, categories=cats, now=now, link_text=_link_text(state))
         plan["generated_by"] = generated_by
         goal_titles = [a["title"] for a in (plan.get("actions") or []) if a.get("type") == "create_task"]
         if plan.get("actions"):
@@ -534,6 +535,12 @@ async def _listed_tasks(db, user, only_ids: list[str] | None, tz: str) -> tuple[
     elif len(rows) > MAX_LISTED_TASKS:
         lines.append(f"(only the newest {MAX_LISTED_TASKS} are listed)")
     return "\n".join(lines), ids
+
+
+def _link_text(state: AgentState) -> str:
+    """Everything the user wrote that a link may come from."""
+    earlier = [str(t.get("content") or "") for t in state.get("history") or [] if t.get("role") == "user"]
+    return "\n".join([state.get("message") or "", state.get("pasted_text") or "", *earlier])
 
 
 def _changes_title(actions: list[dict]) -> str:
@@ -611,7 +618,16 @@ async def propose_changes(state: AgentState, config) -> dict:
         reply, actions = await _changes_without_ai(db, user, state, cats, now, tz)
     plan = await pipeline.sanitize_plan(
         db, user, PlanProposal(title="Changes", summary=reply, actions=actions), categories=cats, now=now,
+        link_text=_link_text(state),
     )
+    created = [a for a in plan["actions"] if a["type"] == "create_task"]
+    if len(created) == 1 and not created[0].get("link"):
+        link = pick_link(state.get("pasted_text") or message)
+        if link:
+            created[0]["link"] = link
+    if state.get("pasted_text") and not stage["used_ai"]:
+        for a in created:
+            a.pop("description", None)  # no model to summarise it, so the full text is used
     if state.get("selected_task_ids"):
         allowed = set(state["selected_task_ids"])
         plan["actions"] = [a for a in plan["actions"] if a.get("task_id") is None or a["task_id"] in allowed]
@@ -636,7 +652,7 @@ async def human_approval(state: AgentState) -> dict:
     actions = []
     for action in plan.get("actions") or []:
         item = {**action, "label": action.get("label") or pipeline.plan_action_label(action)}
-        if pasted_text and action.get("type") == "create_task":
+        if pasted_text and action.get("type") == "create_task" and not action.get("description"):
             item["description"] = pasted_text
         actions.append(item)
     payload = {
@@ -678,7 +694,7 @@ async def execute_actions(state: AgentState, config) -> dict:
                 title=plan.get("title") or "Plan", summary=plan.get("summary") or "",
                 actions=[PlanAction.model_validate(a) for a in edits["actions"]], warnings=[],
             )
-            cleaned = await pipeline.sanitize_plan(db, user, proposal, categories=cats, now=now)
+            cleaned = await pipeline.sanitize_plan(db, user, proposal, categories=cats, now=now, link_text=_link_text(state))
             actions = cleaned["actions"]
             stage["notes"].append("Applied your edited action list.")
         except Exception as exc:  # noqa: BLE001

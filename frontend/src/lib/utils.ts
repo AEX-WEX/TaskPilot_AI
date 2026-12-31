@@ -160,6 +160,15 @@ export const FREQ_LABELS: Record<string, string> = {
   yearly: "Every year",
 };
 
+/** "https://www.example.com/apply" → "example.com", for showing where a link goes. */
+export function linkHost(link: string): string {
+  try {
+    return new URL(link).hostname.replace(/^www\./, "");
+  } catch {
+    return link;
+  }
+}
+
 /** Toast after completing a task; repeating ones mention the streak. */
 export function doneMessage(task: Pick<Task, "streak">): string {
   const n = task.streak?.current ?? 0;

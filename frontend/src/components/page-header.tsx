@@ -19,12 +19,12 @@ export function PageHeader({
   className?: string;
 }) {
   return (
-    <header className={cn("mb-6", className)}>
+    <header className={cn("mb-4", className)}>
       <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
         <div className="min-w-0 max-w-2xl">
-          {eyebrow ? <div className="eyebrow mb-1.5">{eyebrow}</div> : null}
-          <h1 className="font-display text-[clamp(28px,3.2vw,38px)] font-medium leading-[1.08] tracking-[-0.02em] text-ink">{title}</h1>
-          {description ? <p className="mt-2 text-[14.5px] leading-relaxed text-ink-2">{description}</p> : null}
+          {eyebrow ? <div className="eyebrow mb-1">{eyebrow}</div> : null}
+          <h1 className="font-display text-[clamp(22px,2.2vw,27px)] font-medium leading-[1.15] tracking-[-0.02em] text-ink">{title}</h1>
+          {description ? <p className="mt-0.5 text-[13px] leading-snug text-muted">{description}</p> : null}
         </div>
         {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
       </div>

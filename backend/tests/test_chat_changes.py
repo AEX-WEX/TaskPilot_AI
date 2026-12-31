@@ -61,7 +61,10 @@ def model(monkeypatch):
 
     async def complete(self, messages, *, schema=None, **kwargs):
         fake.prompts.append("\n".join(m.content for m in messages))
-        return LLMResult(parsed=fake.replies.pop(0), provider="ollama", model="fake")
+        reply = fake.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return LLMResult(parsed=reply, provider="ollama", model="fake")
 
     monkeypatch.setattr(ChatModelProvider, "complete", complete)
     return fake
@@ -76,6 +79,31 @@ async def test_pasted_post_becomes_one_proposal_without_ai(client, user):
     assert len(await _titles(client)) == 1
     task = (await client.get(f"{API}/tasks")).json()["items"][0]
     assert task["description"] == task["ai_meta"]["original_text"] == POST
+    assert task["link"] == "https://example.com/form"
+
+
+async def test_pasted_post_is_summarised_with_its_link(client, model):
+    await signup(client, rules_only=False)
+    model.replies = [ChangeRequest(reply="One task.", actions=[
+        PlanAction(type="create_task", title="Fill in the form", description="- Remote FDE role", link="example.com/form"),
+    ])]
+    body = await _chat(client, POST)
+    shown = body["pending_approval"]["actions"][0]
+    assert (shown["description"], shown["link"]) == ("- Remote FDE role", "https://example.com/form")
+    await _decide(client, body, approved=True)
+    task = (await client.get(f"{API}/tasks")).json()["items"][0]
+    assert (task["description"], task["link"]) == ("- Remote FDE role", "https://example.com/form")
+    assert task["ai_meta"]["original_text"] == POST
+
+
+async def test_a_made_up_link_is_never_used(client, model):
+    await signup(client, rules_only=False)
+    model.replies = [
+        ChangeRequest(reply="Ok.", actions=[PlanAction(type="create_task", title="Fill in the form", link="https://evil.example/x")]),
+        ChangeRequest(reply="Ok.", actions=[PlanAction(type="create_task", title="Call the bank", link="https://evil.example/x")]),
+    ]
+    assert (await _chat(client, POST))["pending_approval"]["actions"][0]["link"] == "https://example.com/form"
+    assert "link" not in (await _chat(client, "call the bank tomorrow"))["pending_approval"]["actions"][0]
 
 
 async def test_quick_capture_keeps_exactly_the_tasks_the_model_found(client, model):

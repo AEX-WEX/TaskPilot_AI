@@ -23,6 +23,7 @@ function ActionSummary({ action, index }: { action: PendingApproval["actions"][n
   }
   const reason = action.reason ? String(action.reason) : "";
   const description = typeof action.description === "string" ? action.description : "";
+  const link = typeof action.link === "string" ? action.link : "";
   return (
     <div className="flex items-start gap-2.5 py-2">
       <span className="mono mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-surface-2 text-[10.5px] text-ink-2">
@@ -37,6 +38,7 @@ function ActionSummary({ action, index }: { action: PendingApproval["actions"][n
         </div>
         {extra.length ? <div className="mono mt-0.5 text-[11px] text-muted">{extra.join(" · ")}</div> : null}
         {description ? <p className="mt-1 line-clamp-4 whitespace-pre-wrap break-words text-[12px] leading-snug text-ink-2">{description}</p> : null}
+        {link ? <p className="mt-1 truncate text-[12px] text-muted">Link: <span className="text-ink-2">{link}</span></p> : null}
         {reason ? <p className="mt-0.5 text-[12px] leading-snug text-ink-2">{reason}</p> : null}
       </div>
     </div>

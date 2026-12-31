@@ -6,6 +6,8 @@ const nextConfig: NextConfig = {
   output: "standalone",
   reactStrictMode: true,
   poweredByHeader: false,
+  // The dev badge sits on top of Settings in the menu. Errors are still shown without it.
+  devIndicators: false,
   // Next cuts proxied requests off after 30 s by default; replies from a local model can take longer.
   // Keep this above the backend's graph_timeout_seconds (150 s).
   experimental: { proxyTimeout: 180_000 },

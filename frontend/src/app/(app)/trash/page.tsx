@@ -118,12 +118,8 @@ export default function TrashPage() {
       )}
 
       <BulkBar selection={selection}>
-        <BulkButton onClick={() => void restore(selection.ids)} disabled={busy}>
-          <RotateCcw className="h-3.5 w-3.5" /> Restore
-        </BulkButton>
-        <BulkButton onClick={() => setConfirm("selected")} disabled={busy} danger>
-          <Trash2 className="h-3.5 w-3.5" /> Delete forever
-        </BulkButton>
+        <BulkButton icon={<RotateCcw className="h-3.5 w-3.5" />} onClick={() => void restore(selection.ids)} disabled={busy}>Restore</BulkButton>
+        <BulkButton icon={<Trash2 className="h-3.5 w-3.5" />} onClick={() => setConfirm("selected")} disabled={busy} danger>Delete forever</BulkButton>
       </BulkBar>
 
       <ConfirmDialog

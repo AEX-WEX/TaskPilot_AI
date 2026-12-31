@@ -99,7 +99,6 @@ export interface TaskWorkspaceProps {
   viewKey: string;
   /** Backend `view` parameter: inbox | today | upcoming | high_priority | all | finished | archived. */
   apiView: string;
-  eyebrow: string;
   title: React.ReactNode;
   description: React.ReactNode;
   /** When set, the list is locked to a single category slug. */
@@ -113,7 +112,6 @@ export interface TaskWorkspaceProps {
 export function TaskWorkspace({
   viewKey,
   apiView,
-  eyebrow,
   title,
   description,
   categorySlug,
@@ -228,31 +226,25 @@ export function TaskWorkspace({
   return (
     <div>
       <PageHeader
-        eyebrow={eyebrow}
         title={title}
         description={description}
         actions={
-          <>
-            <Button variant="outline" size="sm" onClick={() => setQuickAddOpen(true, "task")}>
-              <Plus className="h-3.5 w-3.5" /> New task
-            </Button>
-            <Button variant="signal" size="sm" onClick={() => setQuickAddOpen(true, "capture")}>
-              <Wand2 className="h-3.5 w-3.5" /> Quick capture
-            </Button>
-          </>
+          <Button variant="outline" size="sm" onClick={() => setQuickAddOpen(true, "task")}>
+            <Plus className="h-3.5 w-3.5" /> New task
+          </Button>
         }
       />
 
       {/* Toolbar */}
-      <div className="mb-4 flex flex-col gap-3 rounded-2xl border border-line bg-surface p-3">
+      <div className="@container mb-3">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[200px] flex-1">
+          <div className="relative min-w-[150px] flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
             <Input
               data-page-search
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Filter by title, description or notes…"
+              placeholder="Filter tasks…"
               className="h-9 pl-8 pr-8"
               aria-label="Search tasks"
             />
@@ -273,7 +265,7 @@ export function TaskWorkspace({
               value={category}
               onChange={(e) => setCategory(e.target.value)}
               aria-label="Filter by category"
-              className="h-9 w-auto min-w-[150px] max-w-[190px]"
+              className="h-9 w-[132px]"
             >
               <option value="">All categories</option>
               {(categories.data ?? []).map((c) => (
@@ -288,7 +280,7 @@ export function TaskWorkspace({
             value={sort}
             onChange={(e) => setSort(e.target.value)}
             aria-label="Sort tasks"
-            className="h-9 w-auto min-w-[150px]"
+            className="h-9 w-[132px]"
           >
             <option value="">Default order</option>
             <option value="manual">Manual (drag to reorder)</option>
@@ -299,32 +291,7 @@ export function TaskWorkspace({
             <option value="completed">Recently completed</option>
           </Select>
 
-          {!hideViewSwitch ? (
-            <Segmented<ViewMode>
-              value={mode}
-              onChange={(v) => setViewMode(viewKey, v)}
-              ariaLabel="Switch view"
-              options={[
-                { value: "list", label: <><List className="h-3.5 w-3.5" /> List</>, title: "List view" },
-                { value: "board", label: <><Columns3 className="h-3.5 w-3.5" /> Board</>, title: "Board view by priority" },
-                { value: "calendar", label: <><CalendarDays className="h-3.5 w-3.5" /> Calendar</>, title: "Calendar view" },
-              ]}
-            />
-          ) : null}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filter by priority">
-            <button
-              type="button"
-              onClick={() => setPriorities([])}
-              className={cn(
-                "h-7 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors",
-                priorities.length === 0 ? "border-ink bg-ink text-paper" : "border-line bg-surface text-muted hover:text-ink",
-              )}
-            >
-              All priorities
-            </button>
+          <div className="flex items-center gap-1" role="group" aria-label="Filter by priority">
             {PRIORITIES.map((p, i) => {
               const active = priorities.includes(i);
               return (
@@ -332,34 +299,37 @@ export function TaskWorkspace({
                   key={p.code}
                   type="button"
                   aria-pressed={active}
-                  title={p.description}
-                  onClick={() =>
-                    setPriorities((prev) => (prev.includes(i) ? prev.filter((x) => x !== i) : [...prev, i]))
-                  }
+                  title={`Show ${p.label.toLowerCase()} priority`}
+                  onClick={() => setPriorities((prev) => (prev.includes(i) ? prev.filter((x) => x !== i) : [...prev, i]))}
                   className={cn(
-                    "mono inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors",
+                    "mono h-8 rounded-full border px-2 text-[11px] font-medium transition-colors",
                     active ? p.bg + " ring-2 ring-orange/25" : "border-line bg-surface text-muted hover:border-line-strong hover:text-ink",
                   )}
                 >
-                  <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: p.hex }} />
                   {p.code}
                 </button>
               );
             })}
           </div>
-          <div className="ml-auto flex items-center gap-2 text-[12px] text-muted">
-            {query.data ? (
-              <span className="mono">
-                {total} task{total === 1 ? "" : "s"}
-                {hasFilters ? " matching" : ""}
-              </span>
-            ) : null}
-            {hasFilters ? (
-              <button type="button" onClick={clearFilters} className="text-[12px] font-medium text-orange hover:underline">
-                Clear filters
-              </button>
-            ) : null}
-          </div>
+
+          {!hideViewSwitch ? (
+            <Segmented<ViewMode>
+              value={mode}
+              onChange={(v) => setViewMode(viewKey, v)}
+              ariaLabel="Switch view"
+              options={[
+                { value: "list", label: <><List className="h-3.5 w-3.5" /> <span className="sr-only @min-[900px]:not-sr-only">List</span></>, title: "List view" },
+                { value: "board", label: <><Columns3 className="h-3.5 w-3.5" /> <span className="sr-only @min-[900px]:not-sr-only">Board</span></>, title: "Board view by priority" },
+                { value: "calendar", label: <><CalendarDays className="h-3.5 w-3.5" /> <span className="sr-only @min-[900px]:not-sr-only">Calendar</span></>, title: "Calendar view" },
+              ]}
+            />
+          ) : null}
+
+          {hasFilters ? (
+            <button type="button" onClick={clearFilters} className="text-[12px] font-medium text-orange hover:underline">
+              Clear filters
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -442,7 +412,7 @@ export function TaskWorkspace({
       ) : (
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={(e) => void onDragEnd(e)}>
           <SortableContext items={ordered.map((t) => t.id)} strategy={verticalListSortingStrategy} disabled={!canReorder}>
-            <div className="space-y-1.5">
+            <div className="space-y-1">
               {ordered.map((t) =>
                 canReorder ? (
                   <SortableTaskRow
@@ -469,32 +439,27 @@ export function TaskWorkspace({
       <BulkBar selection={selection}>
             {isFinished || isArchived ? (
               <>
-                <BulkButton onClick={() => runBulk(isArchived ? "unarchive" : "restore")} disabled={bulk.isPending}>
-                  <RotateCcw className="h-3.5 w-3.5" /> Restore
-                </BulkButton>
+                <BulkButton icon={<RotateCcw className="h-3.5 w-3.5" />} onClick={() => runBulk(isArchived ? "unarchive" : "restore")} disabled={bulk.isPending}>Restore</BulkButton>
                 {isArchived ? (
-                  <BulkButton onClick={() => runBulk("restore")} disabled={bulk.isPending}>
-                    <ArchiveRestore className="h-3.5 w-3.5" /> Move to open
-                  </BulkButton>
+                  <BulkButton icon={<ArchiveRestore className="h-3.5 w-3.5" />} onClick={() => runBulk("restore")} disabled={bulk.isPending}>Move to open</BulkButton>
                 ) : null}
               </>
             ) : (
               <>
-                <BulkButton onClick={() => attachTasks(ordered.filter((t) => selection.selected.has(t.id)))}>
-                  <Sparkles className="h-3.5 w-3.5" /> Ask AI
-                </BulkButton>
-                <BulkButton onClick={() => runBulk("complete")} disabled={bulk.isPending}>
-                  <CheckCircle2 className="h-3.5 w-3.5" /> Complete
-                </BulkButton>
-                <BulkButton onClick={() => runBulk("archive")} disabled={bulk.isPending}>
-                  <Archive className="h-3.5 w-3.5" /> Archive
-                </BulkButton>
-                <BulkButton onClick={() => runBulk("today")} disabled={bulk.isPending}>
-                  Due today
-                </BulkButton>
-                <BulkButton onClick={() => runBulk("tomorrow")} disabled={bulk.isPending}>
-                  Due tomorrow
-                </BulkButton>
+                <BulkButton icon={<Sparkles className="h-3.5 w-3.5" />} onClick={() => attachTasks(ordered.filter((t) => selection.selected.has(t.id)))}>Ask AI</BulkButton>
+                <BulkButton icon={<CheckCircle2 className="h-3.5 w-3.5" />} onClick={() => runBulk("complete")} disabled={bulk.isPending}>Complete</BulkButton>
+                <BulkButton icon={<Archive className="h-3.5 w-3.5" />} onClick={() => runBulk("archive")} disabled={bulk.isPending}>Archive</BulkButton>
+                <Select
+                  value=""
+                  aria-label="Set due date for selected tasks"
+                  disabled={bulk.isPending}
+                  onChange={(e) => (e.target.value ? runBulk(e.target.value) : undefined)}
+                  className={BULK_SELECT_CLASS}
+                >
+                  <option value="" className="text-ink">Due…</option>
+                  <option value="today" className="text-ink">Today</option>
+                  <option value="tomorrow" className="text-ink">Tomorrow</option>
+                </Select>
                 <Select
                   value=""
                   aria-label="Set priority for selected tasks"
@@ -505,7 +470,7 @@ export function TaskWorkspace({
                   }}
                   className={BULK_SELECT_CLASS}
                 >
-                  <option value="" className="text-ink">Set priority…</option>
+                  <option value="" className="text-ink">Priority…</option>
                   {PRIORITIES.map((p, i) => (
                     <option key={p.code} value={i} className="text-ink">
                       {p.code} · {p.label}
@@ -514,9 +479,7 @@ export function TaskWorkspace({
                 </Select>
               </>
             )}
-            <BulkButton onClick={() => setConfirmBulkDelete(true)} disabled={bulk.isPending} danger>
-              <Trash2 className="h-3.5 w-3.5" /> Delete
-            </BulkButton>
+            <BulkButton icon={<Trash2 className="h-3.5 w-3.5" />} onClick={() => setConfirmBulkDelete(true)} disabled={bulk.isPending} danger>Delete</BulkButton>
       </BulkBar>
 
       <ConfirmDialog

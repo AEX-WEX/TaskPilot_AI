@@ -150,7 +150,7 @@ export function SectionHeading({
     <div className={cn("flex items-end justify-between gap-4", className)}>
       <div className="min-w-0">
         {eyebrow ? <div className="eyebrow mb-1">{eyebrow}</div> : null}
-        <h2 className="font-display text-[22px] leading-tight tracking-[-0.01em] text-ink">{title}</h2>
+        <h2 className="font-display text-[18px] leading-tight tracking-[-0.01em] text-ink">{title}</h2>
       </div>
       {action}
     </div>

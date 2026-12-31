@@ -9,6 +9,7 @@ import {
   Brain,
   Check,
   Copy,
+  ExternalLink,
   Flame,
   GripVertical,
   Link2,
@@ -25,8 +26,8 @@ import type { Task } from "@/lib/types";
 import { api } from "@/lib/api";
 import { useTaskAction } from "@/lib/hooks";
 import { useTrashedToast } from "@/lib/trash";
-import { cn, doneMessage, formatDue, FREQ_LABELS, priorityMeta } from "@/lib/utils";
-import { Badge, Button, PriorityTicks } from "@/components/ui";
+import { cn, doneMessage, formatDue, FREQ_LABELS, linkHost, priorityMeta } from "@/lib/utils";
+import { Button, PriorityTicks } from "@/components/ui";
 import { Menu, Tip } from "@/components/ui/overlays";
 import { SelectBox } from "@/components/selection";
 import { useUI } from "@/stores/ui";
@@ -115,7 +116,7 @@ export function TaskRow({
         data-task-id={task.id}
         className={cn(
           "group relative flex items-start gap-2.5 rounded-xl border bg-surface px-2.5 transition-all",
-          dense ? "py-2" : "py-2.5",
+          dense ? "py-1.5" : "py-2",
           selected ? "border-orange/60 bg-orange-soft/40 ring-1 ring-orange/25" : "border-line hover:border-line-strong hover:shadow-[var(--shadow-card)]",
           dragging && "z-10 opacity-70 shadow-[var(--shadow-pop)]",
           completed && "bg-surface-2/60",
@@ -129,7 +130,7 @@ export function TaskRow({
           <button
             type="button"
             aria-label="Reorder task"
-            className="mt-1 -ml-1 flex h-6 w-4 shrink-0 cursor-grab touch-none items-center justify-center rounded text-muted/50 opacity-0 transition-opacity hover:text-ink group-hover:opacity-100 focus-visible:opacity-100 active:cursor-grabbing"
+            className="-ml-1 flex h-5 w-4 shrink-0 cursor-grab touch-none items-center justify-center rounded text-muted/50 opacity-0 transition-opacity hover:text-ink group-hover:opacity-100 focus-visible:opacity-100 active:cursor-grabbing"
             onClick={(e) => e.stopPropagation()}
             {...dragHandleProps}
           >
@@ -137,11 +138,11 @@ export function TaskRow({
           </button>
         ) : null}
 
-        {selectable ? (
+        {selectable && onToggleSelect ? (
           <SelectBox
             checked={selected}
             label={selected ? `Deselect ${task.title}` : `Select ${task.title}`}
-            onToggle={(shiftKey) => onToggleSelect?.(task.id, shiftKey)}
+            onToggle={(shiftKey) => onToggleSelect(task.id, shiftKey)}
             className="mt-0.5"
           />
         ) : null}
@@ -162,12 +163,13 @@ export function TaskRow({
           {completed || archived ? <Check className="h-3 w-3" strokeWidth={3.2} /> : null}
         </button>
 
-        <div className="min-w-0 flex-1">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 flex-1 items-start gap-2">
+          {/* The details sit next to the title when there is room, and below it otherwise. */}
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1">
+            <div className="min-w-0 flex-[1_1_220px]">
               <p
                 className={cn(
-                  "text-[14px] font-medium leading-snug tracking-[-0.005em] text-ink",
+                  "text-[13.5px] font-medium leading-snug tracking-[-0.005em] text-ink",
                   completed && "text-muted line-through decoration-muted/50",
                   archived && "text-ink-2",
                 )}
@@ -175,9 +177,10 @@ export function TaskRow({
                 {task.title}
               </p>
               {task.description && !dense ? (
-                <p className="mt-0.5 line-clamp-1 text-[12.5px] leading-snug text-muted">{task.description}</p>
+                <p className="line-clamp-1 text-[12px] leading-snug text-muted">{task.description}</p>
               ) : null}
-              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+            </div>
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
                 <PriorityTicks priority={task.priority} />
                 <span className={cn("mono text-[10.5px] font-medium uppercase tracking-wider", meta.color)} title={task.priority_explanation || ""}>
                   {meta.code}
@@ -189,6 +192,18 @@ export function TaskRow({
                   </span>
                 ) : null}
                 <DueChip task={task} />
+                {task.link ? (
+                  <a
+                    href={task.link}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={task.link}
+                    onClick={(e) => e.stopPropagation()}
+                    className="inline-flex max-w-[160px] items-center gap-1 text-[11.5px] text-muted hover:text-orange hover:underline"
+                  >
+                    <ExternalLink className="h-3 w-3 shrink-0" /> <span className="truncate">{linkHost(task.link)}</span>
+                  </a>
+                ) : null}
                 {task.recurrence ? (
                   <span className="inline-flex items-center gap-1 text-[11px] text-muted">
                     <Repeat className="h-3 w-3" /> {FREQ_LABELS[task.recurrence.freq] ?? "Repeats"}
@@ -225,13 +240,17 @@ export function TaskRow({
                   </Tip>
                 ) : null}
                 {task.priority_override ? (
-                  <Badge tone="slate" className="!px-1.5 !py-0 !text-[10px]">
-                    <PencilLine className="h-2.5 w-2.5" /> You set this
-                  </Badge>
+                  <Tip label="You set this priority">
+                    <span className="text-muted">
+                      <PencilLine className="h-3 w-3" /> <span className="sr-only">You set this</span>
+                    </span>
+                  </Tip>
                 ) : task.priority_source === "ai" ? (
-                  <Badge tone="aster" className="!px-1.5 !py-0 !text-[10px]">
-                    <Brain className="h-2.5 w-2.5" /> AI suggested
-                  </Badge>
+                  <Tip label="Priority suggested by AI">
+                    <span className="text-aster">
+                      <Brain className="h-3 w-3" /> <span className="sr-only">AI suggested</span>
+                    </span>
+                  </Tip>
                 ) : null}
                 {task.source === "nl" && task.ai_meta?.used_ai ? (
                   <Tip label="Captured from natural language">
@@ -246,10 +265,10 @@ export function TaskRow({
                     {task.job_application.company}
                   </span>
                 ) : null}
-              </div>
             </div>
+          </div>
 
-            <div className="flex shrink-0 items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
+            <div className="-my-0.5 flex shrink-0 items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
               {completed || archived ? (
                 <Tip label="Restore to open tasks">
                   <Button variant="ghost" size="icon-sm" aria-label="Restore task" onClick={() => restore.mutate(undefined as never)}>
@@ -280,7 +299,6 @@ export function TaskRow({
                 ]}
               />
             </div>
-          </div>
         </div>
       </div>
     </>

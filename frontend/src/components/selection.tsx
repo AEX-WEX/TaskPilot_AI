@@ -59,39 +59,44 @@ export function SelectAllBar({ selection, shown, total = shown, noun }: { select
 export function BulkBar({ selection, children }: { selection: Selection; children: React.ReactNode }) {
   if (selection.count === 0) return null;
   return (
-    <div className="pointer-events-none fixed bottom-5 left-0 right-[var(--chat-w)] lg:left-[264px] z-40 flex justify-center px-4">
-      <div role="toolbar" aria-label="Actions for selected items" className="animate-rise pointer-events-auto flex max-w-full flex-wrap items-center gap-1.5 rounded-2xl border border-line-strong bg-ink px-3 py-2 text-paper shadow-[var(--shadow-pop)]">
+    <div className="pointer-events-none fixed bottom-5 left-0 right-[var(--chat-w)] lg:left-[var(--nav-w)] z-40 @container px-4">
+      <div role="toolbar" aria-label="Actions for selected items" className="animate-rise pointer-events-auto mx-auto flex w-fit max-w-full items-center gap-1 overflow-x-auto whitespace-nowrap rounded-2xl border border-line-strong bg-ink px-2 py-2 text-paper @min-[520px]:px-3 shadow-[var(--shadow-pop)]">
         <button
           type="button"
           onClick={selection.clear}
-          className="flex h-7 w-7 items-center justify-center rounded-full text-paper/70 hover:bg-paper/15 hover:text-paper"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-paper/70 hover:bg-paper/15 hover:text-paper"
           aria-label="Clear selection"
         >
           <X className="h-4 w-4" />
         </button>
-        <span className="mono px-1.5 text-[11.5px] font-semibold">{selection.count} selected</span>
-        <span className="mx-0.5 h-5 w-px bg-paper/20" aria-hidden />
+        <span className="mono shrink-0 px-1 text-[11.5px] font-semibold">
+          {selection.count}<span className="sr-only @min-[520px]:not-sr-only"> selected</span>
+        </span>
+        <span className="mx-0.5 hidden h-5 w-px shrink-0 @min-[520px]:block bg-paper/20" aria-hidden />
         {children}
       </div>
     </div>
   );
 }
 
-export function BulkButton({ children, onClick, disabled, danger }: { children: React.ReactNode; onClick: () => void; disabled?: boolean; danger?: boolean }) {
+/** Shows only its icon when the bar is narrow, so everything stays on one line. */
+export function BulkButton({ icon, children, onClick, disabled, danger }: { icon: React.ReactNode; children: string; onClick: () => void; disabled?: boolean; danger?: boolean }) {
   return (
     <button
       type="button"
       onClick={onClick}
       disabled={disabled}
+      title={children}
       className={cn(
-        "inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium transition-colors disabled:opacity-50",
+        "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2 text-[12px] font-medium transition-colors disabled:opacity-50 @min-[520px]:px-2.5",
         // The bar uses inverted colours, so the readable red differs per theme.
         danger ? "text-[#FFB4A3] hover:bg-danger/25 dark:text-[#A3261B]" : "text-paper hover:bg-paper/15",
       )}
     >
-      {children}
+      {icon}
+      <span className="sr-only @min-[720px]:not-sr-only">{children}</span>
     </button>
   );
 }
 
-export const BULK_SELECT_CLASS = "!h-7 !w-auto !rounded-full !border-paper/20 !bg-paper/10 !px-2.5 !text-[12px] !text-paper";
+export const BULK_SELECT_CLASS = "!h-7 !w-[66px] @min-[520px]:!w-auto shrink-0 !rounded-full !border-paper/20 !bg-paper/10 !px-2.5 !text-[12px] !text-paper";

@@ -894,7 +894,7 @@ export default function JobsPage() {
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="eyebrow flex items-center gap-2"><BriefcaseBusiness className="h-3.5 w-3.5 text-orange" /> Pipeline ledger</div>
-          <h1 className="mt-1 font-display text-[36px] leading-[1.05] tracking-[-0.025em] sm:text-[42px]">Job Applications</h1>
+          <h1 className="mt-1 font-display text-[clamp(22px,2.2vw,27px)] leading-[1.05] tracking-[-0.02em]">Job Applications</h1>
           <p className="mt-2 max-w-2xl text-[14px] leading-relaxed text-muted">Open an application to manage its resumes, cover letters, interview dates, and email drafts.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1005,7 +1005,7 @@ export default function JobsPage() {
           <option value="" className="text-ink">Move to stage…</option>
           {JOB_STAGES.map((s) => <option key={s.value} value={s.value} className="text-ink">{s.label}</option>)}
         </Select>
-        <BulkButton onClick={() => setConfirmBulk(true)} disabled={bulkBusy} danger><Trash2 className="h-3.5 w-3.5" /> Delete</BulkButton>
+        <BulkButton icon={<Trash2 className="h-3.5 w-3.5" />} onClick={() => setConfirmBulk(true)} disabled={bulkBusy} danger>Delete</BulkButton>
       </BulkBar>
       <ConfirmDialog
         open={confirmBulk}

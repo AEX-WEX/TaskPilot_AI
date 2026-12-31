@@ -48,6 +48,15 @@ describe("TaskRow", () => {
     expect(doneMessage({ streak: null })).toBe("Task completed.");
   });
 
+  it("shows where the link goes and opens it without opening the task", async () => {
+    renderRow(<TaskRow task={makeTask({ link: "https://www.example.com/apply?id=1" })} />);
+    const link = screen.getByRole("link", { name: "example.com" });
+    expect(link).toHaveAttribute("href", "https://www.example.com/apply?id=1");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    await userEvent.click(link);
+    expect(useUI.getState().selectedTaskId).toBeNull();
+  });
+
   it("renders title, priority, category, tags, due state and AI provenance", () => {
     const task = makeTask({
       id: "task-42",

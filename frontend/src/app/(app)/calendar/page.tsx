@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { CalendarDays, Plus, Wand2 } from "lucide-react";
+import { CalendarDays, Plus } from "lucide-react";
 import { useTasks } from "@/lib/hooks";
 import { errorMessage } from "@/lib/api";
 import { formatDue } from "@/lib/utils";
@@ -21,18 +21,12 @@ export default function CalendarPage() {
   return (
     <div>
       <PageHeader
-        eyebrow="Month at a glance"
         title="Calendar"
-        description="Every open task with a deadline, laid out by day. Click any task to open it; undated work sits below the grid, ready to schedule."
+        description="Open tasks by day. Tasks without a date are below the grid."
         actions={
-          <>
-            <Button variant="outline" size="sm" onClick={() => setQuickAddOpen(true, "task")}>
-              <Plus className="h-3.5 w-3.5" /> New task
-            </Button>
-            <Button variant="signal" size="sm" onClick={() => setQuickAddOpen(true, "capture")}>
-              <Wand2 className="h-3.5 w-3.5" /> Quick capture
-            </Button>
-          </>
+          <Button variant="outline" size="sm" onClick={() => setQuickAddOpen(true, "task")}>
+            <Plus className="h-3.5 w-3.5" /> New task
+          </Button>
         }
       />
 

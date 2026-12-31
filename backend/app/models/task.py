@@ -81,6 +81,7 @@ class Task(Base, UUIDPk, TimestampMixin, TrashMixin):
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     estimate_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     recurrence: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
+    link: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Streak before this occurrence, see app.services.recurrence.
     streak_state: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
 

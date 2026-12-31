@@ -38,6 +38,7 @@ from app.services import reminders
 from app.services import trash
 from app.services.auth import get_preferences
 from app.services.classification import classify_text, find_category_by_slug
+from app.services.links import pick_link
 from app.services.priority import PriorityResult, evaluate_priority, priority_label, suggest_due_for
 
 
@@ -238,6 +239,7 @@ async def serialize_tasks(
                 title=t.title,
                 description=t.description,
                 notes=t.notes,
+                link=t.link,
                 status=t.status,
                 priority=p,
                 priority_code=PRIORITY_CODES.get(p, "P2"),
@@ -521,6 +523,7 @@ async def spawn_next_occurrence(
         title=task.title,
         description=task.description,
         notes=task.notes,
+        link=task.link,
         category=task.category,
         category_source=task.category_source if task.category_source == "user" else "rule",
         category_override=task.category_override if task.category_source == "user" else False,
@@ -699,6 +702,7 @@ async def insert_task(
     title: str,
     description: str | None = None,
     notes: str | None = None,
+    link: str | None = None,
     category: Category | None = None,
     category_source: str | None = None,
     category_override: bool = False,
@@ -770,6 +774,7 @@ async def insert_task(
         title=title,
         description=(description or None),
         notes=(notes or None),
+        link=link,
         status="active",
         category_id=category.id if category else None,
         category=category,
@@ -849,6 +854,7 @@ async def create_task(db: AsyncSession, user: User, data: TaskCreate) -> Task:
         description=data.description,
         ai_meta={"original_text": data.description} if data.description else None,
         notes=data.notes,
+        link=data.link or pick_link(data.description),
         category=category,
         category_source="user" if category else None,
         category_override=cat_override,
@@ -894,6 +900,10 @@ async def update_task(db: AsyncSession, user: User, task: Task, data: TaskUpdate
         if new_notes != task.notes:
             task.notes = new_notes
             changes.append("notes")
+
+    if "link" in fields and data.link != task.link:
+        task.link = data.link
+        changes.append("link")
 
     if "category_id" in fields:
         if data.category_id is None:
@@ -1134,6 +1144,7 @@ async def duplicate_task(db: AsyncSession, user: User, task: Task) -> Task:
         title=new_title,
         description=task.description,
         notes=task.notes,
+        link=task.link,
         category=task.category,
         category_source=task.category_source,
         category_override=task.category_override,

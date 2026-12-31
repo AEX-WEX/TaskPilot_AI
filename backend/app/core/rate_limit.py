@@ -57,7 +57,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         bucket = "general"
         if path.startswith("/api/v1/auth/"):
             limit, bucket = settings.rate_limit_auth, "auth"
-        elif path.startswith("/api/v1/assistant") or path.startswith("/api/v1/ai"):
+        elif path.startswith("/api/v1/assistant") or path.startswith("/api/v1/ai") or path.endswith("/summarize"):
             limit, bucket = settings.rate_limit_ai, "ai"
         elif path.startswith("/api/v1/integrations/gmail"):
             limit, bucket = settings.rate_limit_ai, "integrations"

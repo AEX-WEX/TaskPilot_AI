@@ -45,10 +45,9 @@ export default function CategoryPage() {
     <TaskWorkspace
       viewKey={`category-${category.slug}`}
       apiView="all"
-      eyebrow={`Category · ${category.is_system ? "built in" : "custom"}`}
       title={
-        <span className="inline-flex items-center gap-3">
-          <span className="h-4 w-4 shrink-0 rounded-full" style={{ backgroundColor: category.color }} />
+        <span className="inline-flex items-center gap-2.5">
+          <span className="h-3 w-3 shrink-0 rounded-full" style={{ backgroundColor: category.color }} />
           {category.name}
         </span>
       }

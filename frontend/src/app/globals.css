@@ -30,6 +30,13 @@
   color-scheme: light;
 }
 
+/* Width of the menu, which can be folded down to icons. */
+:root { --nav-w: 0px; }
+@media (min-width: 1024px) {
+  :root { --nav-w: 232px; }
+  :root:has([data-nav-folded]) { --nav-w: 60px; }
+}
+
 /* Room taken by the docked chat, so floating bars and messages stay clear of it. */
 :root { --chat-w: 0px; }
 @media (min-width: 1024px) {
