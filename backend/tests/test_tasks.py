@@ -489,3 +489,14 @@ async def test_dashboard_and_recent_activity(client, user):
 
     activity = (await client.get(f"{API}/tasks/activity/recent")).json()["items"]
     assert any(a["action"] == "completed" and a["task_id"] == t["id"] for a in activity)
+
+
+async def test_task_due_earlier_today_is_on_the_runway_once(client, user):
+    now = datetime.now(timezone.utc)
+    for title, due in (("Just missed", now - timedelta(seconds=1)), ("Old", now - timedelta(days=2))):
+        res = await client.post(f"{API}/tasks", json={"title": title, "due_at": due.isoformat(), "estimate_minutes": 30})
+        assert res.status_code == 201
+    dash = (await client.get(f"{API}/dashboard")).json()
+    assert [t["title"] for t in dash["runway"]] == ["Old", "Just missed"]
+    assert dash["counts"]["overdue"] == 2 and dash["counts"]["due_today"] == 1
+    assert 60 in (dash.get("focus_minutes_today"), dash["counts"].get("focus_minutes_today"))

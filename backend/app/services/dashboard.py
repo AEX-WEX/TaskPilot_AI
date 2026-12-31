@@ -66,7 +66,9 @@ async def dashboard_overview(db: AsyncSession, user: User, *, now: datetime | No
     with_suggestions = [t for t in active if t.suggested_due_at is not None and t.due_at is None]
 
     # Serialize the slices we return.
-    runway_tasks = (overdue + due_today)[:30]
+    # A task that was due earlier today is in both lists; show it once, as overdue.
+    open_today = overdue + [t for t in due_today if ensure_utc(t.due_at) >= now]
+    runway_tasks = open_today[:30]
     wanted: list[Task] = []
     for t in [*runway_tasks, *high[:8], *inbox[:6], *upcoming[:8], *completed_today[:8], *with_suggestions[:6]]:
         if t not in wanted:
@@ -77,8 +79,6 @@ async def dashboard_overview(db: AsyncSession, user: User, *, now: datetime | No
     def dump(items: list[Task]) -> list[dict]:
         return [by_id[str(t.id)] for t in items if str(t.id) in by_id]
 
-    for item in dump(runway_tasks):
-        pass
     runway = []
     for t in runway_tasks:
         s = by_id.get(str(t.id))
@@ -157,7 +157,7 @@ async def dashboard_overview(db: AsyncSession, user: User, *, now: datetime | No
     if not brief_bullets:
         brief_bullets.append("No open tasks. Capture something with the quick-add bar or ask the copilot.")
 
-    focus_minutes_today = sum(int(t.estimate_minutes or 0) for t in due_today + overdue)
+    focus_minutes_today = sum(int(t.estimate_minutes or 0) for t in open_today)
     counts = {
         "active": len(active),
         "overdue": len(overdue),
