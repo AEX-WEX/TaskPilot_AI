@@ -6,6 +6,8 @@ app/integrations/gmail.py.
 """
 from __future__ import annotations
 
+from app.core.tracing import traced
+
 import uuid
 from datetime import datetime
 
@@ -87,6 +89,7 @@ async def build_email_facts(
     return facts
 
 
+@traced("generate_email_draft")
 async def generate_email_draft(
     db: AsyncSession,
     user: User,

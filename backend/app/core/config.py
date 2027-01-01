@@ -63,6 +63,9 @@ class Settings(BaseSettings):
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""
     langfuse_host: str = ""
+    langfuse_capture_content: bool = False
+    # provider:model -> USD per million input and output tokens.
+    ai_token_prices: dict[str, tuple[float, float]] = {}
 
     # Gmail sign-in. Without client id and secret the Gmail feature reports itself as not configured.
     google_client_id: str = ""
@@ -107,6 +110,17 @@ class Settings(BaseSettings):
         if not p.is_absolute():
             p = BACKEND_DIR / p
         return p.resolve()
+
+    def token_cost(self, provider, model, prompt, completion) -> dict[str, float] | None:
+        """Estimated USD. Missing rates or usage are distinct from a free call."""
+        rates = self.ai_token_prices.get(f"{provider}:{model}")
+        if rates is None and provider == "ollama":
+            rates = (0, 0)
+        if rates is None or not (prompt or completion):
+            return None
+        incoming = (prompt or 0) * rates[0]
+        outgoing = (completion or 0) * rates[1]
+        return dict(input=incoming / 1e6, output=outgoing / 1e6, total=(incoming + outgoing) / 1e6)
 
     @property
     def is_production(self) -> bool:

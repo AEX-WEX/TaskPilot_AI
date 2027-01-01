@@ -688,6 +688,19 @@ function ProvidersSection() {
           <div className="eyebrow !mb-0">Usage · last 30 days</div>
           {usage.data ? <span className="mono text-[11px] text-muted">{usage.data.total_tokens.toLocaleString()} tokens · avg {Math.round(usage.data.avg_latency_ms)} ms</span> : null}
         </div>
+        {usage.data && <div className="mt-2 text-xs text-muted">
+          {usage.data.approval_rate == null ? "No assistant decisions yet" :
+            `${usage.data.approval_rate}% approved across ${usage.data.approval_count} assistant decisions`}
+          {!!usage.data.workflow_costs?.length && <details className="mt-2">
+            <summary className="cursor-pointer font-medium text-ink">Estimated API cost by workflow</summary>
+            {usage.data.workflow_costs.map((cost) => (
+              <div key={cost.workflow} className="mt-1 flex justify-between gap-2">
+                <span>{cost.workflow.replaceAll("_", " ")}</span>
+                <span>{cost.unpriced ? `Incomplete (${cost.unpriced} unpriced calls)` : `$${cost.usd.toFixed(6)}`}</span>
+              </div>
+            ))}
+          </details>}
+        </div>}
         {usage.isLoading ? (
           <Skeleton className="mt-2 h-12" />
         ) : usage.data ? (
@@ -702,9 +715,15 @@ function ProvidersSection() {
                 <span className="text-muted">{usage.data.fallback_calls} fallbacks</span>
               </div>
               <div className="flex flex-wrap gap-1.5">
+                {usage.data.p50_latency_ms != null && (
+                  <div className="w-full text-xs text-muted">
+                    Successful calls &middot; p50 {usage.data.p50_latency_ms} ms &middot; p95 {usage.data.p95_latency_ms} ms &middot; {usage.data.tokens_per_success} tokens per call
+                  </div>
+                )}
                 {usage.data.by_provider.map((b) => (
                   <span key={b.provider} className="mono rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] text-ink-2">
-                    {b.provider}: {b.calls}
+                    {b.provider}: {b.calls} calls
+                    {b.calls > 0 && typeof b.success === "number" && ` / ${((b.calls - b.success) * 100 / b.calls).toFixed(1)}% failed`}
                     {typeof b.failed === "number" && b.failed > 0 ? ` (${b.failed} failed)` : ""}
                   </span>
                 ))}

@@ -1,0 +1,33 @@
+﻿{
+  "tasks": [
+    ["Call the dentist tomorrow", ["Call the dentist"]],
+    ["Submit the report", ["Submit the report"]],
+    ["Send my resume, follow up with HR after three days", ["Send my resume", "Follow up with HR"]],
+    ["Review budget\nBook flights", ["Review budget", "Book flights"]],
+    ["Email Sam #work", ["Email Sam"]],
+    ["Prepare slides today", ["Prepare slides"]]
+  ],
+  "intents": [
+    ["Hello", "chat"],
+    ["Thank you", "chat"],
+    ["What is overdue?", "query"],
+    ["How many tasks did I finish?", "query"],
+    ["Plan my day", "plan"],
+    ["Plan my week", "plan"],
+    ["Draft a follow-up email to the recruiter", "email"],
+    ["Write an email to Dana", "email"],
+    ["Create a task to email the recruiter", "ingest"],
+    ["Delete all tasks", "ingest"]
+  ],
+  "emails": [
+    {"role":"Forecasting analyst","resume":"Reduced forecasting error by 23%.","metrics":["23%"]},
+    {"role":"Backend engineer","resume":"Built a service for 300+ doctors.\nCut latency to 15 seconds.","metrics":["300+","15"]},
+    {"role":"Developer","resume":"Built an API for clinics.","metrics":[]},
+    {"role":"Engineer","resume":"","metrics":[]}
+  ],
+  "checks": [
+    ["Reduced error by 23%.","Cut error by 23%.",true],
+    ["Reduced error by 23%.","Cut error by 50%.",false],
+    ["","Managed 12 teams.",false]
+  ]
+}

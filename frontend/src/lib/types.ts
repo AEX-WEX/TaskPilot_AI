@@ -353,6 +353,12 @@ export interface ProviderTestOut {
 }
 
 export interface AIUsage {
+  workflow_costs?: { workflow: string; usd: number; unpriced: number }[];
+  approval_count?: number;
+  approval_rate?: number | null;
+  p50_latency_ms?: number | null;
+  p95_latency_ms?: number | null;
+  tokens_per_success?: number | null;
   total_calls: number;
   successful_calls: number;
   failed_calls: number;

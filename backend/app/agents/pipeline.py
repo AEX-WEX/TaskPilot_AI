@@ -19,6 +19,8 @@ job-description parts. A "draft" is a plain dict for a task that is not saved ye
 """
 from __future__ import annotations
 
+from app.core.tracing import score, traced
+
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -844,6 +846,7 @@ async def persist_drafts(
     return ordered
 
 
+@traced("run_capture")
 async def run_capture(
     db: AsyncSession,
     user: User,
@@ -1295,7 +1298,9 @@ async def draft_email_content(
                 # An application must not claim results the resume does not show. If the check fails, use the
                 # template. The recipient always comes from our data, never from the model.
                 from app.agents.application_email import supported
-                if not supported(parsed.body, facts):
+                grounded = supported(parsed.body, facts)
+                score("application_email_supported", grounded)
+                if not grounded:
                     return deterministic_email(facts, purpose, tone, instructions), meta
                 parsed.to_email = facts.get("recruiter_email")
             if parsed.subject.strip() and parsed.body.strip():

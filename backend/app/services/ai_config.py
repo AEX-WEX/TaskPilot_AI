@@ -21,7 +21,8 @@ from app.llm_providers.base import LLMMessage, ProviderError, RuntimeConfig
 from app.llm_providers.providers import ChatModelProvider, model_available
 from app.llm_providers.registry import PROVIDER_INFO
 from app.llm_providers.router import router
-from app.models.ai import AIUsageLog
+from app.core.config import settings
+from app.models.ai import AIUsageLog, AssistantMessage
 from app.models.user import AISetting, ProviderConfig, User
 from app.schemas.ai import AISettingsUpdate, ProviderTestIn, ProviderUpdate
 from app.services.auth import get_ai_settings
@@ -343,9 +344,17 @@ async def usage_summary(db: AsyncSession, user: User, *, days: int = 30, limit: 
     ok = sum(1 for r in rows if r.success)
     fallback = sum(1 for r in rows if r.fallback_used and r.success)
     tokens = sum(r.total_tokens or 0 for r in rows)
-    latencies = [r.latency_ms for r in rows if r.success and r.latency_ms]
+    latencies = sorted(r.latency_ms for r in rows if r.success and r.latency_ms is not None)
+
+    def percentile(percent: int) -> int | None:
+        # Nearest rank, including the single-sample case.
+        return latencies[(len(latencies) * percent - 1) // 100] if latencies else None
     by_provider: dict[str, dict] = {}
     by_task: dict[str, dict] = {}
+    costs = {}
+    decisions = await db.scalars(select(AssistantMessage.meta["approval_decision"]["approved"].as_boolean()).where(
+        AssistantMessage.user_id == user.id, AssistantMessage.role == "assistant", AssistantMessage.created_at >= since))
+    votes = [vote for vote in decisions if isinstance(vote, bool)]
     for r in rows:
         # `_lat` collects latencies for the average below and is removed before returning.
         p = by_provider.setdefault(r.provider, {"provider": r.provider, "calls": 0, "success": 0, "tokens": 0, "avg_latency_ms": 0.0, "_lat": []})
@@ -358,6 +367,13 @@ async def usage_summary(db: AsyncSession, user: User, *, days: int = 30, limit: 
         t["calls"] += 1
         t["success"] += 1 if r.success else 0
         t["tokens"] += r.total_tokens or 0
+        if r.success:
+            cost = costs.setdefault(r.task_type, {"workflow": r.task_type, "usd": 0.0, "unpriced": 0})
+            estimate = settings.token_cost(r.provider, r.model, r.prompt_tokens, r.completion_tokens)
+            if estimate is None:
+                cost["unpriced"] += 1
+            else:
+                cost["usd"] += estimate["total"]
     for p in by_provider.values():
         lat = p.pop("_lat")
         p["avg_latency_ms"] = round(sum(lat) / len(lat), 1) if lat else 0.0
@@ -376,6 +392,12 @@ async def usage_summary(db: AsyncSession, user: User, *, days: int = 30, limit: 
     ]
     _, _, configs = await router.load_configs(db, user.id)
     return {
+        "workflow_costs": list(costs.values()),
+        "approval_count": len(votes),
+        "approval_rate": round(100 * sum(votes) / len(votes), 1) if votes else None,
+        "p50_latency_ms": percentile(50),
+        "p95_latency_ms": percentile(95),
+        "tokens_per_success": round(sum(r.total_tokens or 0 for r in rows if r.success) / ok, 1) if ok else None,
         "total_calls": total,
         "successful_calls": ok,
         "failed_calls": total - ok,

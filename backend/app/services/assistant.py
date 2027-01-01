@@ -7,6 +7,8 @@ message, which drops the proposal.
 """
 from __future__ import annotations
 
+from app.core.tracing import traced
+
 import asyncio
 import uuid
 from dataclasses import dataclass
@@ -264,6 +266,7 @@ def _state_meta(result: dict, extra: dict | None = None) -> dict:
     return out
 
 
+@traced("run_graph")
 async def _run_graph(db: AsyncSession, user: User, conversation: AssistantConversation, payload: dict) -> dict:
     """Run the graph as its own task, so stop_reply can cancel it, and with a time limit.
 
@@ -415,6 +418,7 @@ async def _send_message(
     }
 
 
+@traced("resume_conversation")
 async def resume_conversation(db: AsyncSession, user: User, conv: AssistantConversation, approved: bool, edits: dict | None = None) -> dict:
     """Continue a paused graph with the user's decision and save the result as a message.
 

@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.tracing import generation, traced
 from app.core.crypto import decrypt_secret
 from app.core.logging import get_logger
 from app.llm_providers.base import (
@@ -207,6 +208,7 @@ class LLMRouter:
                 self._health_cache.pop(k, None)
 
     # ------------------------------------------------------------------ inference
+    @traced("model.request")
     async def complete(
         self,
         db: AsyncSession,
@@ -262,9 +264,12 @@ class LLMRouter:
                     call_timeout = min(call_timeout, float(timeout_seconds))
                 attempt_started = time.perf_counter()
                 try:
-                    result = await provider.complete(
-                        msgs, schema=schema, temperature=temperature, max_tokens=max_tokens, timeout=call_timeout
-                    )
+                    with generation(cfg, msgs, workflow=task_type,
+                              attempt=attempt, retry=attempt > 1, fallback=idx > 0) as record_result:
+                        result = await provider.complete(
+                            msgs, schema=schema, temperature=temperature, max_tokens=max_tokens, timeout=call_timeout
+                        )
+                        record_result(result)
                     # True when an earlier provider in the chain was skipped or failed.
                     result.fallback_used = idx > 0
                     result.attempts = attempt

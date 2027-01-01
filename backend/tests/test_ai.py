@@ -362,6 +362,17 @@ async def test_router_retries_fallback_and_usage_logging(client, user, fake_heal
     from app.llm_providers.providers import ChatModelProvider
     from app.llm_providers.router import router as llm_router
 
+    from app.core import tracing
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    exporter = InMemorySpanExporter()
+    tracer = TracerProvider()
+    tracer.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(tracing, "provider", tracer)
+    monkeypatch.setattr(tracing.settings, "ai_token_prices", {"openai:gpt-4o-mini": (1, 2)})
+
     await client.patch(
         f"{API}/ai/settings", json={"mode": "local_preferred", "cloud_consent": True, "fallback_enabled": True}
     )
@@ -405,6 +416,13 @@ async def test_router_retries_fallback_and_usage_logging(client, user, fake_heal
     assert by_provider["openai"]["tokens"] == 18 and by_provider["openai"]["avg_latency_ms"] == 42.0
     assert sorted(usage["by_task"], key=lambda t: t["task_type"]) == [{"task_type": "unit_test", "calls": 2, "success": 1, "tokens": 18}]
     assert usage["avg_latency_ms"] == 42.0
+    assert usage["p50_latency_ms"] == usage["p95_latency_ms"] == 42
+    assert usage["tokens_per_success"] == 18
+    assert usage["workflow_costs"] == [{"workflow": "unit_test", "usd": 0.000025, "unpriced": 0}]
+    spans = [s for s in exporter.get_finished_spans() if s.name == "model.call"]
+    assert [s.status.status_code.name for s in spans] == ["ERROR", "ERROR", "UNSET"]
+    assert spans[1].attributes["retry"] and spans[2].attributes["fallback"]
+    assert all("hello" not in s.to_json() and "overloaded" not in s.to_json() for s in spans)
     recent = usage["recent"]
     assert len(recent) == 2
     failed = [r for r in recent if not r["success"]]

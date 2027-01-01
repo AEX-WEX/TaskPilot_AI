@@ -167,6 +167,8 @@ async def test_rejecting_changes_nothing(client, model):
     assert await _titles(client) == ["Keep me"]
 
 
+    stats = (await client.get(f"{API}/ai/usage")).json()
+    assert stats["approval_count"] == 1 and stats["approval_rate"] == 0
 async def test_plain_talk_gets_an_answer_not_a_task(client, model):
     await signup(client, rules_only=False)
     model.replies = [ChangeRequest(reply="Nice work!")]

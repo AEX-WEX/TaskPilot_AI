@@ -18,6 +18,8 @@ Normal task editing in the UI never goes through the LLM: the REST endpoints cal
 """
 from __future__ import annotations
 
+from app.core.tracing import score, traced
+
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -139,9 +141,11 @@ SELECTION_CHANGE_RE = re.compile(
 )
 
 
+@traced("intent_recognition")
 async def intent_recognition(state: AgentState) -> dict:
     """First node: sort the message into ingest, query, plan, email or chat with fixed rules (no AI call)."""
     intent, confidence = pipeline.detect_intent(state.get("message", ""))
+    score("intent_confidence", confidence)
     return {"intent": intent, "intent_confidence": confidence}
 
 
@@ -149,6 +153,7 @@ async def intent_recognition(state: AgentState) -> dict:
 # Nodes: context retrieval + query / chat
 # ---------------------------------------------------------------------------
 
+@traced("context_retrieval")
 async def context_retrieval(state: AgentState, config) -> dict:
     """Load a snapshot of the user's tasks for the next node.
 
@@ -170,6 +175,7 @@ def route_context(state: AgentState) -> str:
     }.get(intent, "chat_respond")
 
 
+@traced("answer_query")
 async def answer_query(state: AgentState, config) -> dict:
     """Answer a question about the user's tasks. Reads only, changes nothing.
 
@@ -254,6 +260,7 @@ def _chat_fallback(message: str, context: dict, user: Any) -> str:
     )
 
 
+@traced("chat_respond")
 async def chat_respond(state: AgentState, config) -> dict:
     """General conversation. Greetings get a fixed reply; the rest goes to the AI, with a fixed fallback."""
     db, user = _ctx(config)
@@ -489,6 +496,7 @@ async def _plan_goal_actions(
     return actions
 
 
+@traced("task_planning")
 async def task_planning(state: AgentState, config) -> dict:
     """Create a plan proposal: AI first, fixed rules when it fails. Nothing is saved here.
 
@@ -660,6 +668,7 @@ async def _changes_without_ai(db, user, state: AgentState, cats, now: datetime, 
     return "Here's what I understood from your message.", actions
 
 
+@traced("propose_changes")
 async def propose_changes(state: AgentState, config) -> dict:
     """Turn a chat message into proposed changes. They only run after the approval step."""
     db, user = _ctx(config)
@@ -726,6 +735,7 @@ def route_after_planning(state: AgentState) -> str:
     return "human_approval" if plan.get("actions") else "respond"
 
 
+@traced("human_approval")
 async def human_approval(state: AgentState) -> dict:
     """Pauses the graph with interrupt(); resumes with {"approved": bool, "edits": {...}}."""
     plan = state.get("plan") or {}
@@ -756,6 +766,7 @@ async def human_approval(state: AgentState) -> dict:
         }
     else:
         out = {"approved": bool(decision), "edits": None}
+    score("human_approved", out["approved"])
     return {"approval_decision": out}
 
 
@@ -765,6 +776,7 @@ def route_after_approval(state: AgentState) -> str:
     return "execute_actions" if decision.get("approved") else "respond"
 
 
+@traced("execute_actions")
 async def execute_actions(state: AgentState, config) -> dict:
     """Apply the approved actions to the database and list what happened.
 
@@ -801,6 +813,8 @@ async def execute_actions(state: AgentState, config) -> dict:
     stage["errors"] = [{"provider": "execution", "kind": "error", "message": e} for e in errors]
     done = [r for r in results if r.get("status") == "done"]
     lines: list[str] = []
+    if results:
+        score("actions_completed_fraction", len(done) / len(results))
     if done:
         lines.append(f"Done — **{len(done)} change{'s' if len(done) != 1 else ''} applied**:")
     else:
@@ -828,6 +842,7 @@ EMAIL_PURPOSE_LABELS = {
 }
 
 
+@traced("draft_email")
 async def draft_email(state: AgentState, config) -> dict:
     """Write an email draft and save it. Sending is a separate, confirmed step on the email endpoint."""
     db, user = _ctx(config)
@@ -874,6 +889,7 @@ async def draft_email(state: AgentState, config) -> dict:
 # Nodes: response
 # ---------------------------------------------------------------------------
 
+@traced("respond")
 async def respond(state: AgentState) -> dict:
     """Last node: every path ends here. Picks the final reply text."""
     answer = state.get("answer")

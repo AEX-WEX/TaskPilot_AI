@@ -94,6 +94,12 @@ class ProviderTestOut(BaseModel):
 
 
 class AIUsageSummaryOut(BaseModel):
+    workflow_costs: list[dict[str, Any]] = Field(default_factory=list)
+    approval_count: int = 0
+    approval_rate: float | None = None
+    p50_latency_ms: int | None = None
+    p95_latency_ms: int | None = None
+    tokens_per_success: float | None = None
     total_calls: int = 0
     successful_calls: int = 0
     failed_calls: int = 0

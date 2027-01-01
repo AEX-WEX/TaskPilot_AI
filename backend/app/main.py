@@ -31,7 +31,7 @@ log = get_logger("app.main")
 def _configure_observability(app: FastAPI) -> None:
     """Optional observability: OpenTelemetry (OTLP endpoint) and Langfuse. Never required.
 
-    Packages are imported only when configured, and a setup failure is logged and ignored.
+    Exporters are loaded only when configured. Setup failures are logged and ignored.
     """
     app.state.observability = {"otel": False, "langfuse": False}
     if settings.otel_exporter_otlp_endpoint:
@@ -52,16 +52,8 @@ def _configure_observability(app: FastAPI) -> None:
             log.warning("otel_setup_skipped", error=str(exc)[:200])
     if settings.langfuse_public_key and settings.langfuse_secret_key:
         try:
-            import os
-
-            os.environ.setdefault("LANGFUSE_PUBLIC_KEY", settings.langfuse_public_key)
-            os.environ.setdefault("LANGFUSE_SECRET_KEY", settings.langfuse_secret_key)
-            if settings.langfuse_host:
-                os.environ.setdefault("LANGFUSE_HOST", settings.langfuse_host)
-            from langfuse.langchain import CallbackHandler  # type: ignore
-
-            app.state.langfuse_handler = CallbackHandler()
-            app.state.observability["langfuse"] = True
+            from app.core.tracing import configure_langfuse
+            app.state.observability["langfuse"] = configure_langfuse()
         except Exception as exc:  # noqa: BLE001
             log.warning("langfuse_setup_skipped", error=str(exc)[:200])
 
@@ -87,6 +79,9 @@ async def lifespan(app: FastAPI):
     except Exception:  # noqa: BLE001
         pass
     yield
+    if app.state.observability["langfuse"]:
+        from app.core.tracing import flush_langfuse
+        await flush_langfuse()
     await close_checkpointer()
     await engine.dispose()
     log.info("shutdown_complete")

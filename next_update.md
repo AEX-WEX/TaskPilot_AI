@@ -8,12 +8,25 @@ Start with 08, then work through 01-07, 09, and 10. Extend evaluation coverage a
 
 Start with the existing Quick Capture, assistant routing, and application email workflows. Use this baseline to measure changes from later features.
 
-- [ ] Add LangSmith or Langfuse tracing for graph nodes, retrieval, model calls, retries, and provider fallbacks. Redact sensitive data.
-- [ ] Build labeled regression datasets for task extraction, intent routing, and application email grounding.
-- [ ] Measure extraction precision and recall, intent accuracy, and unsupported claim rate in application emails.
-- [ ] Dashboard p50/p95 latency, tokens per request, cost per workflow, approval rate, and provider failure rate.
-- [ ] Establish baselines and regression thresholds. Record the dataset, model, and prompt versions for each run.
+- [x] Add LangSmith or Langfuse tracing for graph nodes, retrieval, model calls, retries, and provider fallbacks. Redact sensitive data.
+- [x] Build labeled regression datasets for task extraction, intent routing, and application email grounding.
+- [x] Measure extraction precision and recall, intent accuracy, and unsupported numeric claim rate in application emails.
+- [ ] Evaluate nonnumeric claims and whether quantities belong to the correct projects.
+- [x] Verify generation, token and cost fields, observation scores and opt-in previews in Langfuse Cloud.
+- [ ] Confirm the configured NVIDIA prototype estimate against the account billing plan.
+- [x] Dashboard p50/p95 latency, tokens per request, cost per workflow, approval rate, and provider failure rate.
+- [x] Establish baselines and regression thresholds. Record the dataset, model, and prompt versions for each run.
 - [ ] **Verified** — Run the same dataset twice, inspect a failed trace, and confirm that a deliberately introduced regression triggers the expected check.
+
+Run from the backend directory with `python evaluate_ai.py --nvidia`. The benchmark uses the single enabled NVIDIA configuration with cloud consent and synthetic data. Routing and validation are deterministic. Run without flags for the offline baseline or with `--simulate-regression` to exercise the failure check. The gate requires exact task titles, correct intents, matching numeric evidence after validation, and correct support checks. Raw model errors are reported separately.
+
+Settings shows estimated API spend by workflow type using `AI_TOKEN_PRICES` in backend/.env. Unpriced calls are flagged. Approval rate covers recorded assistant decisions. Configure LANGFUSE_HOST, LANGFUSE_PUBLIC_KEY, and LANGFUSE_SECRET_KEY for remote export.
+
+On 2027-01-02 the live NVIDIA synthetic check returned 27 input and 21 output tokens, a zero prototype estimate and a model_success score of 1. A separate mock generation verified USD 0.00002 for 10 input and 5 output tokens at test rates of USD 1 and 2 per million.
+
+In Tracing, clear the observation filter and open model.call. Preview shows future messages when LANGFUSE_CAPTURE_CONTENT=true in backend/.env after restart. This applies to all users and providers including local models. Common credentials and contact details are masked on a best-effort basis. Personal documents may still be exposed. Leave it false for metadata only. Disabling capture does not delete previously exported data.
+
+Scores measure model_success per attempt, intent_confidence from routing rules, human_approved on resume, actions_completed_fraction and application_email_supported before fallback. These signals do not measure overall answer accuracy. Open the resumed human_approval observation to see the approval decision.
 
 ## 01 · Resume Intelligence Engine
 
@@ -97,3 +110,6 @@ Add a row for each verification attempt. Record failed checks and the next fix a
 
 | Feature | Date | Commit | Scenario or test command | Result | Limitations or next fix |
 | --- | --- | --- | --- | --- | --- |
+| 08 · Offline baseline | 2027-01-02 | Local work after eb27664 | Run `python evaluate_ai.py` twice from backend, then with `--simulate-regression` | Both runs passed 23 cases. Injected error dropped intent accuracy to 90% and returned exit code 1. | Rules only. Three numeric claims checked. See NVIDIA and tracing runs below. |
+| 08 NVIDIA | 2027-01-02 | Local work after eb27664 | python evaluate_ai.py --nvidia | Nemotron 3 Ultra matched 8/8 titles. One of four drafts required fallback, 0/3 final numeric claims unsupported. | Synthetic dataset 2d40633942c1, prompt 2682a6c895e9. |
+| 08 Traces | 2027-01-02 | Local work after eb27664 | Local OTLP collector and router retry test | Inspected nested failure spans, retry and fallback flags, and exception redaction. | Remote credentials unavailable. |

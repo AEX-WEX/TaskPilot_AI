@@ -55,6 +55,7 @@ os.environ["GOOGLE_CLIENT_ID"] = ""
 os.environ["GOOGLE_CLIENT_SECRET"] = ""
 os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = ""
 os.environ["LANGFUSE_PUBLIC_KEY"] = ""
+os.environ["LANGFUSE_CAPTURE_CONTENT"] = "false"
 os.environ["LOG_LEVEL"] = "WARNING"
 
 import httpx  # noqa: E402
